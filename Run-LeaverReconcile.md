@@ -3,7 +3,7 @@
 This is a text copy for reading and review only. **Do not run it, and do not rebuild a script from it.**
 Run only the real `Run-LeaverReconcile.ps1`, installed with the update command. Its fingerprint must be:
 
-`669FE426F7D15F4A8AFDDFE928C12A5C7EF3C6CD6C007BDD89D6DBDAA5FC8B05`
+`EA8C2BAE3E9AFEFAC6E75EBA04B30441A87D9E9AFAD282C1541488258BD21C1B`
 
 ````powershell
 # Run-LeaverReconcile | Windows PowerShell 5.1 | launcher for Invoke-OktaLeaverReconcile (READ-ONLY)
@@ -22,7 +22,7 @@ param(
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version 2
 if(-not $ConfigPath){$ConfigPath=Join-Path $PSScriptRoot 'leaver-config.psd1'}
-if(-not $ScriptPath){$ScriptPath=Join-Path $PSScriptRoot 'Invoke-OktaLeaverReconcile-v1.6.ps1'}
+if(-not $ScriptPath){$ScriptPath=Join-Path $PSScriptRoot 'Invoke-OktaLeaverReconcile-v1.6.1.ps1'}
 function Stop-Pre([string]$Msg){Write-Host "PREFLIGHT STOP: $Msg" -ForegroundColor Red;exit 1}
 
 if(-not(Test-Path -LiteralPath $ConfigPath -PathType Leaf)){Stop-Pre "config file not found: $ConfigPath"}

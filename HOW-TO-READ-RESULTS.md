@@ -38,7 +38,7 @@ Before reading anything else, run `Test-LeaverRun.ps1` on the run folder. It rea
 
 | Value | Meaning | Action |
 |---|---|---|
-| `HR_TERMINATED` (`WouldClear=YES`) | Termination date passed on every report row for the employee; AD disabled, all AD accounts disabled, or no AD account; every Okta account with the number read live today with the same ID and number; no possible-rehire signal; status allowed. Notes say which AD basis applied (`AD_DISABLED`, `ALL_AD_ACCOUNTS_DISABLED`, `NO_AD_ACCOUNT`) and whether duplicates were involved. | Candidate for the separately approved remediation step. That step must re-check the date and current state itself. |
+| `HR_TERMINATED` (`WouldClear=YES`) | Termination date passed on every report row for the employee; AD disabled, all AD accounts disabled, or no AD account; every Okta account with the number read live today with the same ID and number; no account signed in during the last 30 days (when the termination is older); status allowed. Notes say which AD basis applied (`AD_DISABLED`, `ALL_AD_ACCOUNTS_DISABLED`, `NO_AD_ACCOUNT`) and whether duplicates were involved. | Candidate for the separately approved remediation step. That step must re-check the date and current state itself. |
 | `ALREADY_ADDRESSED` | The matching Okta account(s) are already deprovisioned. If there are several, all of them are. | None. |
 | `NO_OKTA_ACCOUNT` | No Okta user carries the employee number, so nothing in Okta can be acted on. | Close it, unless the person could be among the Okta users with no employee number (residual risk, shown in the summary). |
 | `EXCLUDED_FUTURE_TERMINATION` | Termination date is today or later. | Wait. Re-run after the date. |
@@ -53,7 +53,7 @@ Before reading anything else, run `Test-LeaverRun.ps1` on the run folder. It rea
 | `SOURCE_DATES_DISAGREE` | The employee appears on several report rows and not all of them have a passed date. | The report owner corrects the dates. (When every row has a passed date the employee clears, with the note `SOURCE_ID_REPEATED_*`.) |
 | `AD_MULTIPLE_AD_ACCOUNTS` | More than one AD account carries the ID, and the AD file does not give each account's state. | The AD export lists each account's status separated by `;` in `ADStatus` and `UpstreamDisabled`. |
 | `AD_ENABLED` | An AD account for the leaver is still enabled. This is what a rehire looks like, so the Okta account is not touched. | The AD team (see `ad-team-followup.csv`) either disables it, and the next run clears the row, or confirms a rehire. |
-| `POSSIBLE_REHIRE_CREATED_AFTER_TERMINATION` / `_ACTIVATED_AFTER_TERMINATION` / `_RECENT_SIGN_IN` | A live Okta account was created or activated after the termination date, or was signed into during the last 7 days although the termination is older than 7 days. | HR confirms whether the person was rehired or converted. |
+| `POSSIBLE_REHIRE_RECENT_SIGN_IN` | A live Okta account was signed into during the last 30 days although the termination is older than 30 days: someone is using it. | HR confirms whether the person was rehired or converted. |
 | `AD_LOOKUP_INCOMPLETE`, `AD_EVIDENCE_*`, `AD_STATUS_UNCLEAR`, `AD_MATCH_COUNT_UNREADABLE`, `AD_NOT_IN_AD_EXPORT`, `AD_EMPLOYEE_ID_DISAGREES` | The AD evidence is incomplete or inconsistent. | Re-run the AD lookup for those IDs. |
 | `OKTA_NOT_FOUND_LIVE`, `OKTA_ID_DRIFT`, `OKTA_EMPLOYEE_NUMBER_CHANGED`, `OKTA_NO_EMPLOYEE_NUMBER` | Okta changed between the index and the live read. | Investigate, then re-run. |
 | `READ_ERROR_HTTP_*`, `LIVE_READ_PENDING`, `LIVE_READ_STALE` | The live read failed, didn't happen, or is from an earlier day. | Resume the run on the same day. |
@@ -61,6 +61,7 @@ Before reading anything else, run `Test-LeaverRun.ps1` on the run folder. It rea
 
 Notes are information only, never holds. The others are `AD_DISABLED`, `ALL_AD_ACCOUNTS_DISABLED`, `DUPLICATE_ONE_LIVE`, `DUPLICATE_MULTIPLE_LIVE`, `SOURCE_ID_REPEATED_*`, `SUSPENDED_REVIEW`, `NO_TIMESTAMP`, `ADMIN`, `ALREADY_DEPROVISIONED` and `ALL_MATCHES_DEPROVISIONED`. These deserve attention:
 
+- `CREATED_AFTER_TERMINATION` / `ACTIVATED_AFTER_TERMINATION`: the Okta account was created or activated after the person left. Usually a bulk import or migration that loaded people who had already left; not rehire evidence by itself, so information only.
 - `NO_AD_ACCOUNT`: HR says terminated and no AD account exists. It clears (every Okta account is meant to have an AD account via the scheduled import), and the row is listed in `ad-team-followup.csv`.
 
 - `SIGNED_IN_AFTER_TERMINATION`: someone used the account after the termination date. The column `SignInDaysAfterTermination` gives the gap in days, and the summary buckets the cleared rows into **1–3 days** (normal offboarding lag), **4–30 days** (slow offboarding; worth a look) and **31+ days** (likely a wrong termination date, a rehire or shared use: investigate before acting).

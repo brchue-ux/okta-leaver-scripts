@@ -1,12 +1,12 @@
-# Invoke-OktaLeaverReconcile-v1.6.ps1: Main reconciliation script (read-only copy for review)
+# Invoke-OktaLeaverReconcile-v1.6.1.ps1: Main reconciliation script (read-only copy for review)
 
 This is a text copy for reading and review only. **Do not run it, and do not rebuild a script from it.**
-Run only the real `Invoke-OktaLeaverReconcile-v1.6.ps1`, installed with the update command. Its fingerprint must be:
+Run only the real `Invoke-OktaLeaverReconcile-v1.6.1.ps1`, installed with the update command. Its fingerprint must be:
 
-`56825A8A531CF176508A22036430AFF42EBAC9832A38B43666D1E23A7606441C`
+`5C5E0791DE504FDA658F0D3EF5CA6F9A8137C257FFC01D614AE38B85D6F9C30C`
 
 ````powershell
-# Invoke-OktaLeaverReconcile v1.6 | Windows PowerShell 5.1 | READ-ONLY: GET requests only | ExecutionEligible is always NO
+# Invoke-OktaLeaverReconcile v1.6.1 | Windows PowerShell 5.1 | READ-ONLY: GET requests only | ExecutionEligible is always NO
 #
 # Full-population reconciliation of the termination report against AD evidence and Okta.
 # Nothing is written to Okta. The output is a report and a technical clearance manifest, not a command queue.
@@ -65,10 +65,11 @@ Run only the real `Invoke-OktaLeaverReconcile-v1.6.ps1`, installed with the upda
 #     returned the same ID and the same employeeNumber, and at least one is not DEPROVISIONED. Employee IDs are never
 #     given to a different person, so EVERY live account with the number is the leaver's and all of them clear
 #     (single match, DUPLICATE_ONE_LIVE, DUPLICATE_MULTIPLE_LIVE); each live status in -AllowedStatuses;
-#   - no possible-rehire signal on any live account (held POSSIBLE_REHIRE_*, queue possible-rehire):
-#       CREATED_AFTER_TERMINATION    account created after the termination date
-#       ACTIVATED_AFTER_TERMINATION  account activated after the termination date (reactivated)
-#       RECENT_SIGN_IN               signed in during the last 7 days, terminated more than 7 days ago
+#   - no live account signed in during the last 30 days when the termination is older than 30 days
+#     (held POSSIBLE_REHIRE_RECENT_SIGN_IN, queue possible-rehire: someone is still using it).
+#  Accounts created or activated after the termination date get the NOTES CREATED_AFTER_TERMINATION /
+#   ACTIVATED_AFTER_TERMINATION only: bulk imports create accounts for people who had already left, so these dates
+#   are not rehire evidence on their own.
 #  The clearance manifest has ONE ROW PER OKTA ACCOUNT (SourceRowKeys lists the source rows behind it).
 #  -AllowedStatuses defaults to every Okta status except DEPROVISIONED. Cleared SUSPENDED users carry SUSPENDED_REVIEW.
 #  ALREADY_ADDRESSED: every Okta user with the employeeNumber is DEPROVISIONED (ALREADY_DEPROVISIONED /
@@ -127,7 +128,7 @@ param(
  [ValidateRange(1,10000000)][int]$EstimatedUsers=125000
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version 2
-$Version='1.6'
+$Version='1.6.1'
 $IdPattern='^00u[A-Za-z0-9]{17}$'
 if(-not $OutputRoot){$OutputRoot=Join-Path $env:USERPROFILE 'OktaLeaverReconcile'}
 
@@ -481,7 +482,7 @@ $queueDefs=[ordered]@{
  'ad-ambiguous'=@('AD owners','More than one AD account matched. Compare every candidate (DN, GUID, domain, employeeID, state, history) using independent identifiers. Never pick the first; adjudicate manually if unresolved.')
  'ad-evidence-incomplete'=@('AD verification operator','AD evidence missing, failed, unattested, unclear or disagreeing. Re-run the AD lookup for these IDs only; do not infer a state.')
  'okta-missing'=@('Okta / HR owners','No Okta user carries this employeeNumber (or it vanished on live read). NO_OKTA_ACCOUNT rows have nothing in Okta to act on; confirm only if Okta users without an employeeNumber may include this person. Do not match by name or email.')
- 'possible-rehire'=@('HR / AD owners','A live Okta account shows a sign of current employment after the termination date: created or activated after it, or signed in during the last 7 days. Confirm with HR whether the person was rehired or converted before anything is deactivated.')
+ 'possible-rehire'=@('HR / AD owners','A live Okta account was signed into during the last 30 days although the termination is older than that: someone is using it. Confirm with HR whether the person was rehired or converted before anything is deactivated.')
  'okta-identity-drift'=@('Okta owners','Live read disagreed with the index (different ID, changed or missing employeeNumber). Investigate before any clearance.')
  'status-unsupported'=@('Pilot approver','Okta status is outside -AllowedStatuses. Decide policy for this status separately; not cleared by this run.')
  'read-errors'=@('Script operator','Okta read failed, was not completed, or is from an earlier business date. Re-run with -ResumeRunFolder; these users are read again.')
@@ -492,7 +493,7 @@ $adQueue=@{ENABLED='ad-enabled';MULTIPLE_AD_ONE_ENABLED='ad-enabled';MULTIPLE_AD
 $adOk=@{DISABLED='AD_DISABLED';MULTIPLE_AD_ALL_DISABLED='ALL_AD_ACCOUNTS_DISABLED';NO_AD_ACCOUNT_FOUND='NO_AD_ACCOUNT'}
 $errQueue=@{LIVE_READ_STALE='read-errors';LIVE_READ_PENDING='read-errors';OKTA_NOT_FOUND_LIVE='okta-missing';OKTA_ID_DRIFT='okta-identity-drift';OKTA_NO_EMPLOYEE_NUMBER='okta-identity-drift';OKTA_EMPLOYEE_NUMBER_CHANGED='okta-identity-drift'}
 $idStatusFor=@{LIVE_READ_STALE='LIVE_READ_STALE';LIVE_READ_PENDING='MATCH_INDEX_ONLY';OKTA_NOT_FOUND_LIVE='NOT_FOUND_LIVE';OKTA_ID_DRIFT='MISMATCH';OKTA_NO_EMPLOYEE_NUMBER='NO_EMPLOYEE_NUMBER';OKTA_EMPLOYEE_NUMBER_CHANGED='MISMATCH'}
-$today=Get-BusinessToday;$todayText=$today.ToString('yyyy-MM-dd');$recentFrom=$today.AddDays(-7)
+$today=Get-BusinessToday;$todayText=$today.ToString('yyyy-MM-dd');$recentFrom=$today.AddDays(-30)
 function Get-AccountView($Cand,[string]$Emp,[bool]$NeedLive){
  $v=[ordered]@{Id=$Cand.Id;Status=$Cand.Status;Err='';Live=$null;LastLogin=$Cand.LastLogin;Provider=$Cand.ProviderType}
  if($live.ContainsKey($Cand.Id)){
@@ -561,8 +562,8 @@ for($i=0;$i -lt $term.Count;$i++){
     foreach($v in $liveViews){
      if($null -eq $v.Live){continue}
      $cd=ConvertTo-UtcDay $v.Live.Created;$ad=ConvertTo-UtcDay $v.Live.Activated;$ld0=ConvertTo-UtcDay $v.Live.LastLogin
-     if($null -ne $cd -and $cd -gt $termDay -and -not $hold.Contains('POSSIBLE_REHIRE_CREATED_AFTER_TERMINATION')){$hold.Add('POSSIBLE_REHIRE_CREATED_AFTER_TERMINATION');$q.Add('possible-rehire')}
-     if($null -ne $ad -and $ad -gt $termDay -and -not $hold.Contains('POSSIBLE_REHIRE_ACTIVATED_AFTER_TERMINATION')){$hold.Add('POSSIBLE_REHIRE_ACTIVATED_AFTER_TERMINATION');$q.Add('possible-rehire')}
+     if($null -ne $cd -and $cd -gt $termDay -and -not $notes.Contains('CREATED_AFTER_TERMINATION')){$notes.Add('CREATED_AFTER_TERMINATION')}
+     if($null -ne $ad -and $ad -gt $termDay -and -not $notes.Contains('ACTIVATED_AFTER_TERMINATION')){$notes.Add('ACTIVATED_AFTER_TERMINATION')}
      if($null -ne $ld0 -and $ld0 -ge $recentFrom -and $termDay -lt $recentFrom -and -not $hold.Contains('POSSIBLE_REHIRE_RECENT_SIGN_IN')){$hold.Add('POSSIBLE_REHIRE_RECENT_SIGN_IN');$q.Add('possible-rehire')}
     }
    }
