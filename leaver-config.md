@@ -3,7 +3,7 @@
 This is a text copy for reading and review only. **Do not run it, and do not rebuild a script from it.**
 Run only the real `leaver-config.psd1`, installed with the update command. Its fingerprint must be:
 
-`5B021E9B4B7E208C85F64251E2C5AEE9717EBBF04152DE295A761151D49C2E14`
+`DF528002E4BBAB526861170E4EEFEF0B9303A1E6DA8D7689E01C2A572F4241DF`
 
 ````powershell
 # Okta leaver reconciliation - your work values. Fill in once; keep this file on the work machine.
@@ -37,6 +37,9 @@ Run only the real `leaver-config.psd1`, installed with the update command. Its f
 
     # Skip the per-user admin-role read (use when the token gets 403 on roles). Skipped automatically when AdminEvidenceCsv is set.
     SkipAdminRoleCheck    = $false
+
+    # Reuse a finished Okta index from an earlier run today (same org) instead of downloading all users again
+    ReuseSameDayIndex     = $true
 
     # Run folder parent; '' = %USERPROFILE%\OktaLeaverReconcile
     OutputRoot            = ''

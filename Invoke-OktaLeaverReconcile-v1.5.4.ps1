@@ -1,12 +1,4 @@
-# Invoke-OktaLeaverReconcile-v1.5.3.ps1: Main reconciliation script (read-only copy for review)
-
-This is a text copy for reading and review only. **Do not run it, and do not rebuild a script from it.**
-Run only the real `Invoke-OktaLeaverReconcile-v1.5.3.ps1`, installed with the update command. Its fingerprint must be:
-
-`583D034FAD061B5831935BBFDEAB8E6D85A5ED2A5C4A69834AB54CF4626DC260`
-
-````powershell
-# Invoke-OktaLeaverReconcile v1.5.3 | Windows PowerShell 5.1 | READ-ONLY: GET requests only | ExecutionEligible is always NO
+# Invoke-OktaLeaverReconcile v1.5.4 | Windows PowerShell 5.1 | READ-ONLY: GET requests only | ExecutionEligible is always NO
 #
 # Full-population reconciliation of the termination report against AD evidence and Okta.
 # Nothing is written to Okta. The output is a report and a technical clearance manifest, not a command queue.
@@ -108,11 +100,12 @@ param(
  [string]$AdminEvidenceIdColumn='UserId',
  [switch]$CaptureAccess,
  [switch]$SkipAdminRoleCheck,
+ [switch]$ReuseSameDayIndex,
  [ValidateRange(10,3000)][int]$MaxRequestsPerMinute=300,
  [ValidateRange(1,10000000)][int]$EstimatedUsers=125000
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version 2
-$Version='1.5.3'
+$Version='1.5.4'
 $IdPattern='^00u[A-Za-z0-9]{17}$'
 if(-not $OutputRoot){$OutputRoot=Join-Path $env:USERPROFILE 'OktaLeaverReconcile'}
 
@@ -323,9 +316,31 @@ function Get-NextLink([string]$Link){
 $phaseTimes=[ordered]@{}
 
 # ================= Phase 3a: Okta index (checkpointed) =================
+function Find-SameDayIndex{
+ # A finished index from another run folder of this same org, finished on this business day, same columns.
+ $want='Id,EmployeeNumber,Status,ProviderType,LastLogin,StatusChanged,Listing'
+ foreach($d in @(Get-ChildItem -LiteralPath (Split-Path -Parent $run) -Directory -Filter 'run-*'|Where-Object{$_.FullName -ne $run}|Sort-Object Name -Descending)){
+  $rj=Join-Path $d.FullName 'run.json';$cj=Join-Path $d.FullName 'okta-index-checkpoint.json';$cv=Join-Path $d.FullName 'okta-index.csv'
+  if(-not((Test-Path -LiteralPath $rj) -and (Test-Path -LiteralPath $cj) -and (Test-Path -LiteralPath $cv))){continue}
+  try{$m=Get-Content -LiteralPath $rj -Raw|ConvertFrom-Json;$c=Get-Content -LiteralPath $cj -Raw|ConvertFrom-Json}catch{continue}
+  if([string]$m.ExpectedOrgId -cne $ExpectedOrgId -or ([string]$m.OktaUrl).TrimEnd('/') -ne $OktaUrl.TrimEnd('/')){continue}
+  if([string]$c.Stage -ne 'DONE' -or -not [string]$c.FinishedUtc){continue}
+  if((ConvertTo-BusinessDay ([string]$c.FinishedUtc)) -ne (Get-BusinessToday)){continue}
+  $h=Get-Content -LiteralPath $cv -TotalCount 1;$h=[string]$h;if(($h -replace '"','') -ne $want){continue}
+  return [pscustomobject]@{Folder=$d.FullName;Csv=$cv;Sha=(Get-Sha256 $cv);Rows=$c.Rows;Pages=$c.Pages;Started=[string]$c.StartedUtc;Finished=[string]$c.FinishedUtc}
+ }
+ return $null
+}
 $idxCsv=Join-Path $run 'okta-index.csv';$ckp=Join-Path $run 'okta-index-checkpoint.json'
 $deprovUrl=$base+'/api/v1/users?search='+[uri]::EscapeDataString('status eq "DEPROVISIONED"')+'&limit=200'
 if(Test-Path -LiteralPath $ckp){$ix=Get-Content -LiteralPath $ckp -Raw|ConvertFrom-Json}
+elseif($ReuseSameDayIndex -and ($src=Find-SameDayIndex)){
+ Step ("Reusing today's Okta index from {0} (finished {1}, {2:N0} users); every account is still read live before it can clear" -f $src.Folder,$src.Finished,[long]$src.Rows)
+ Copy-Item -LiteralPath $src.Csv -Destination $idxCsv
+ if((Get-Sha256 $idxCsv) -ne $src.Sha){throw 'STOP: copied Okta index does not match its source (hash mismatch)'}
+ $ix=[pscustomobject]@{Stage='DONE';NextUrl='';Pages=[long]$src.Pages;Rows=[long]$src.Rows;StartedUtc=$src.Started;FinishedUtc=$src.Finished;ReusedFrom=$src.Folder;ReusedSha256=$src.Sha};Save-Json $ix $ckp
+ $runMeta=Get-Content -LiteralPath (Join-Path $run 'run.json') -Raw|ConvertFrom-Json;$runMeta|Add-Member -NotePropertyName IndexReusedFrom -NotePropertyValue $src.Folder -Force;$runMeta|Add-Member -NotePropertyName IndexReusedFinishedUtc -NotePropertyValue $src.Finished -Force;Save-Json $runMeta (Join-Path $run 'run.json')
+}
 else{$ix=[pscustomobject]@{Stage='LIST_NON_DEPROVISIONED';NextUrl=($base+'/api/v1/users?limit=200');Pages=0;Rows=0;StartedUtc=[DateTime]::UtcNow.ToString('o');FinishedUtc=''};Save-Json $ix $ckp}
 $clock=[Diagnostics.Stopwatch]::StartNew();$rowsAtStart=[long]$ix.Rows;$visited=@{}
 if($ix.Stage -ne 'DONE'){Write-Host "Building Okta index (resuming at page $($ix.Pages + 1), stage $($ix.Stage))"}else{Write-Host "Okta index already complete (finished $($ix.FinishedUtc))"}
@@ -577,4 +592,3 @@ $lines|Set-Content -LiteralPath (Join-Path $run 'aggregate-summary.txt') -Encodi
 $lines|ForEach-Object{Write-Host $_}
 Write-Host "Read-only reconciliation complete: $run. Nothing was changed in Okta."
 }finally{$runLock.Dispose()}
-````

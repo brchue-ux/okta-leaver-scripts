@@ -30,6 +30,9 @@
     # Skip the per-user admin-role read (use when the token gets 403 on roles). Skipped automatically when AdminEvidenceCsv is set.
     SkipAdminRoleCheck    = $false
 
+    # Reuse a finished Okta index from an earlier run today (same org) instead of downloading all users again
+    ReuseSameDayIndex     = $true
+
     # Run folder parent; '' = %USERPROFILE%\OktaLeaverReconcile
     OutputRoot            = ''
 

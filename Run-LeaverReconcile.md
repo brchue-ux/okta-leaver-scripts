@@ -3,7 +3,7 @@
 This is a text copy for reading and review only. **Do not run it, and do not rebuild a script from it.**
 Run only the real `Run-LeaverReconcile.ps1`, installed with the update command. Its fingerprint must be:
 
-`702CFEEA6122E52487EABE8F5EDC71C8365A06E8FC0B784CF50E797A3937659F`
+`35DA6042A3B4AC126BF6B757FACD5EB98DF1C70252653CD8358E0F8DC91D7AA9`
 
 ````powershell
 # Run-LeaverReconcile | Windows PowerShell 5.1 | launcher for Invoke-OktaLeaverReconcile (READ-ONLY)
@@ -22,7 +22,7 @@ param(
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version 2
 if(-not $ConfigPath){$ConfigPath=Join-Path $PSScriptRoot 'leaver-config.psd1'}
-if(-not $ScriptPath){$ScriptPath=Join-Path $PSScriptRoot 'Invoke-OktaLeaverReconcile-v1.5.3.ps1'}
+if(-not $ScriptPath){$ScriptPath=Join-Path $PSScriptRoot 'Invoke-OktaLeaverReconcile-v1.5.4.ps1'}
 function Stop-Pre([string]$Msg){Write-Host "PREFLIGHT STOP: $Msg" -ForegroundColor Red;exit 1}
 
 if(-not(Test-Path -LiteralPath $ConfigPath -PathType Leaf)){Stop-Pre "config file not found: $ConfigPath"}
@@ -91,6 +91,8 @@ $capture=Get-Cfg 'CaptureAccess' $true;$capture=[bool]$capture
 Write-Host ("Capture access      {0}" -f $capture)
 $skipAdmin=Get-Cfg 'SkipAdminRoleCheck' $false;$skipAdmin=[bool]$skipAdmin
 Write-Host ("Admin role check    {0}" -f $(if($adminCsv){'from admin export file (no per-user reads)'}elseif($skipAdmin){'skipped'}else{'per-user live read'}))
+$reuseShow=Get-Cfg 'ReuseSameDayIndex' $true
+Write-Host ("Reuse today's index {0}" -f [bool]$reuseShow)
 if($PreflightOnly){Write-Host 'PREFLIGHT OK (preflight only; nothing started)';return}
 
 # ---- resume an unfinished run?
@@ -122,6 +124,7 @@ $v=Get-Cfg 'MaxRequestsPerMinute' 300;$p.MaxRequestsPerMinute=[int]$v
 if($adminCsv){$p.AdminEvidenceCsv=$adminCsv}
 if($capture){$p.CaptureAccess=$true}
 if($skipAdmin){$p.SkipAdminRoleCheck=$true}
+$reuseIdx=Get-Cfg 'ReuseSameDayIndex' $true;if([bool]$reuseIdx){$p.ReuseSameDayIndex=$true}
 if($resume){$p.ResumeRunFolder=$resume}
 Write-Host 'Starting. Each step prints a timestamped line; the token is asked for after the Okta org check.'
 & $ScriptPath @p
