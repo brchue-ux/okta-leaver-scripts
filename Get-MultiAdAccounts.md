@@ -3,7 +3,7 @@
 This is a text copy for reading and review only. **Do not run it, and do not rebuild a script from it.**
 Run only the real `Get-MultiAdAccounts.ps1`, installed with the update command. Its fingerprint must be:
 
-`F7628B4AE8748F8FD5252D262A8E70983DB0984D09E020AA3BD51321AACA7563`
+`DEE415658D0D4302642CA1F3CD6531219E7318C3E42EF813CF2B35DAC0C94C6D`
 
 ````powershell
 # Get-MultiAdAccounts | Windows PowerShell 5.1 | READ-ONLY: Get-ADUser lookups only, nothing in AD or Okta is changed
@@ -41,6 +41,7 @@ Write-Host ("Run folder: {0}" -f (Split-Path -Leaf $RunFolder))
 Write-Host ("Employee IDs with more than one AD account in that run: {0}" -f $ids.Count)
 if($ids.Count -eq 0){exit 0}
 
+Write-Host ('[{0}] loading the AD module (in PowerShell 7 this can take a minute; Windows PowerShell is faster)' -f (Get-Date).ToString('HH:mm:ss'))
 if(-not (Get-Command Get-ADUser -ErrorAction SilentlyContinue)){
  try{Import-Module ActiveDirectory -ErrorAction Stop}catch{Write-Host 'STOP: the ActiveDirectory PowerShell module is not available on this PC (RSAT). Run this where Get-ADUser works.';exit 1}
 }
@@ -50,21 +51,31 @@ else{Write-Host ("Searching: {0}" -f ($targets -join ', '))}
 
 $props=@($EmployeeIdAttribute,'Enabled','SamAccountName','UserPrincipalName','DistinguishedName','whenCreated','lastLogonTimestamp','ObjectGUID')
 $accounts=New-Object 'System.Collections.Generic.List[object]';$failed=New-Object 'System.Collections.Generic.List[string]';$failedIds=@{};$lookupUtc=[DateTime]::UtcNow.ToString('o')
-$n=0
-foreach($id in $ids){
- $n++;if(($n % 25) -eq 0 -or $n -eq $ids.Count){Write-Host ("[{0}] looked up {1} of {2}" -f (Get-Date).ToString('HH:mm:ss'),$n,$ids.Count)}
- $f="$EmployeeIdAttribute -eq '"+($id -replace "'","''")+"'"
+function Get-LdapEsc([string]$v){$o='';foreach($ch in $v.ToCharArray()){switch($ch){'\'{$o+='\5c'}'*'{$o+='\2a'}'('{$o+='\28'}')'{$o+='\29'}default{if([int]$ch -eq 0){$o+='\00'}else{$o+=$ch}}}};return $o}
+function Add-Found($u,[string]$s){
+ $eid=[string]$u.$EmployeeIdAttribute
+ $ll='';$llv=$u.lastLogonTimestamp;if($llv){$ll=[DateTime]::FromFileTimeUtc([long]$llv).ToString('yyyy-MM-dd')}
+ $wc='';if($u.whenCreated){$wcd=$u.whenCreated;$wc=$wcd.ToString('yyyy-MM-dd')}
+ $accounts.Add([pscustomobject][ordered]@{EmployeeId=$eid;Server=$s;SamAccountName=[string]$u.SamAccountName;UserPrincipalName=[string]$u.UserPrincipalName;Enabled=[string]$u.Enabled;DistinguishedName=[string]$u.DistinguishedName;WhenCreated=$wc;LastLogonApprox=$ll;ObjectGUID=[string]$u.ObjectGUID})
+}
+function Find-Batch([string[]]$Batch,[string]$s){
+ $f='(&(objectCategory=person)(objectClass=user)(|'+(($Batch|ForEach-Object{'('+$EmployeeIdAttribute+'='+(Get-LdapEsc $_)+')'}) -join '')+'))'
+ $a=@{LDAPFilter=$f;Properties=$props};if($s){$a.Server=$s}
+ $found=@(Get-ADUser @a|Where-Object{$null -ne $_})
+ $want=@{};foreach($b in $Batch){$want[$b.ToLowerInvariant()]=$b}
+ foreach($u in $found){$k=([string]$u.$EmployeeIdAttribute).ToLowerInvariant();if($want.ContainsKey($k)){$u2=$u;Add-Found $u2 $s;$accounts[$accounts.Count-1].EmployeeId=$want[$k]}}
+}
+$batchSize=40;$clock=[Diagnostics.Stopwatch]::StartNew()
+for($i=0;$i -lt $ids.Count;$i+=$batchSize){
+ $batch=@($ids[$i..([Math]::Min($i+$batchSize,$ids.Count)-1)])
  foreach($s in $targets){
-  try{
-   $a=@{Filter=$f;Properties=$props};if($s){$a.Server=$s}
-   foreach($u in @(Get-ADUser @a)){
-    if($null -eq $u){continue}
-    $ll='';$llv=$u.lastLogonTimestamp;if($llv){$ll=[DateTime]::FromFileTimeUtc([long]$llv).ToString('yyyy-MM-dd')}
-    $wc='';if($u.whenCreated){$wcd=$u.whenCreated;$wc=$wcd.ToString('yyyy-MM-dd')}
-    $accounts.Add([pscustomobject][ordered]@{EmployeeId=$id;Server=$s;SamAccountName=[string]$u.SamAccountName;UserPrincipalName=[string]$u.UserPrincipalName;Enabled=[string]$u.Enabled;DistinguishedName=[string]$u.DistinguishedName;WhenCreated=$wc;LastLogonApprox=$ll;ObjectGUID=[string]$u.ObjectGUID})
-   }
-  }catch{$failed.Add($s);$failedIds[$id]=$true}
+  try{Find-Batch $batch $s}
+  catch{
+   # batch failed: retry each ID alone so one bad lookup does not mark the whole batch incomplete
+   foreach($one in $batch){try{Find-Batch @($one) $s}catch{$failed.Add($s);$failedIds[$one]=$true}}
+  }
  }
+ Write-Host ("[{0}] looked up {1} of {2} employee IDs, {3} AD accounts so far, elapsed {4:N0}s" -f (Get-Date).ToString('HH:mm:ss'),[Math]::Min($i+$batchSize,$ids.Count),$ids.Count,$accounts.Count,$clock.Elapsed.TotalSeconds)
 }
 
 # Pattern per employee: strip common admin/secondary markers and compare the remaining names.
