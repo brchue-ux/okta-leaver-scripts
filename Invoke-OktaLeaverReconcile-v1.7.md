@@ -1,12 +1,12 @@
-# Invoke-OktaLeaverReconcile-v1.6.1.ps1: Main reconciliation script (read-only copy for review)
+# Invoke-OktaLeaverReconcile-v1.7.ps1: Main reconciliation script (read-only copy for review)
 
 This is a text copy for reading and review only. **Do not run it, and do not rebuild a script from it.**
-Run only the real `Invoke-OktaLeaverReconcile-v1.6.1.ps1`, installed with the update command. Its fingerprint must be:
+Run only the real `Invoke-OktaLeaverReconcile-v1.7.ps1`, installed with the update command. Its fingerprint must be:
 
-`5C5E0791DE504FDA658F0D3EF5CA6F9A8137C257FFC01D614AE38B85D6F9C30C`
+`2182D1CFFD6A72BEA0689B8B2C9B7D7FB8ED8C4F09E9E4F0BE8CF3608BCF5C75`
 
 ````powershell
-# Invoke-OktaLeaverReconcile v1.6.1 | Windows PowerShell 5.1 | READ-ONLY: GET requests only | ExecutionEligible is always NO
+# Invoke-OktaLeaverReconcile v1.7 | Windows PowerShell 5.1 | READ-ONLY: GET requests only | ExecutionEligible is always NO
 #
 # Full-population reconciliation of the termination report against AD evidence and Okta.
 # Nothing is written to Okta. The output is a report and a technical clearance manifest, not a command queue.
@@ -24,6 +24,16 @@ Run only the real `Invoke-OktaLeaverReconcile-v1.6.1.ps1`, installed with the up
 #                    Duplicate or blank keys stop the run.
 #  -AdminEvidenceCsv optional list of admin user IDs (full 20-character). Used for notes only; admin exclusion is an
 #                    execution-scope decision made at the pilot manifest stage, not here.
+#
+#  -AdMultiAccountCsv optional multi-ad-employees.csv written by Get-MultiAdAccounts.ps1 (a live AD lookup of every
+#                    account carrying each multi-AD employee ID). Used only for rows whose AD export state is
+#                    MULTIPLE_AD_ACCOUNTS, only when the lookup is complete, at most 7 days old and not older than the
+#                    AD export row. One person (patterns SAME_NAME_IN_SEVERAL_DOMAINS, SAME_PERSON_ADMIN_OR_SECONDARY,
+#                    EMPLOYEE_NUMBER_ACCOUNT_PLUS_ONE, SAME_PERSON_SIMILAR_NAMES, ONLY_ONE_ACCOUNT_NOW) with every
+#                    account disabled = MULTIPLE_AD_ALL_DISABLED (note AD_MULTI_LOOKUP); any enabled =
+#                    MULTIPLE_AD_ONE_ENABLED; DIFFERENT_NAMES = MULTIPLE_AD_DIFFERENT_NAMES (held).
+#  PLACEHOLDER GUARD: an employee ID on more than 5 AD accounts or more than 5 Okta users is a placeholder
+#                    (e.g. 44444), never a person: held EMPLOYEE_ID_PLACEHOLDER_SUSPECTED, no live reads.
 #
 #  -BusinessTimeZone Windows time zone ID of the business calendar the termination dates are written in
 #                    (e.g. 'Eastern Standard Time'). Required; there is no default and no workstation/UTC fallback.
@@ -121,6 +131,7 @@ param(
  [string]$AllowedStatuses='ACTIVE,PASSWORD_EXPIRED,PROVISIONED,STAGED,RECOVERY,LOCKED_OUT,SUSPENDED',
  [string]$AdminEvidenceCsv='',
  [string]$AdminEvidenceIdColumn='UserId',
+ [string]$AdMultiAccountCsv='',
  [switch]$CaptureAccess,
  [switch]$SkipAdminRoleCheck,
  [switch]$ReuseSameDayIndex,
@@ -128,7 +139,7 @@ param(
  [ValidateRange(1,10000000)][int]$EstimatedUsers=125000
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version 2
-$Version='1.6.1'
+$Version='1.7'
 $IdPattern='^00u[A-Za-z0-9]{17}$'
 if(-not $OutputRoot){$OutputRoot=Join-Path $env:USERPROFILE 'OktaLeaverReconcile'}
 
@@ -232,6 +243,7 @@ foreach($r in $adRows){
  $st=(Get-Text $r 'ADStatus').ToUpperInvariant();$up=(Get-Text $r 'UpstreamDisabled').ToUpperInvariant()
  $state=$(
   if(-not $okN -or $n -lt 0){'MATCH_COUNT_UNREADABLE'}
+  elseif($n -gt 5){'PLACEHOLDER_ID_SUSPECTED'}
   elseif((Get-Text $r 'ServersFailed') -ne '0'){'AD_LOOKUP_INCOMPLETE'}
   elseif($n -eq 0){if(-not (Get-Text $r 'VerifiedUtc') -or -not (Get-Text $r 'VerifiedBy')){'EVIDENCE_NOT_ATTESTED'}else{'NO_AD_ACCOUNT_FOUND'}}
   elseif($n -gt 1){
@@ -259,6 +271,14 @@ if($AdminEvidenceCsv){
  foreach($r in $rows){$v=Get-Text $r $AdminEvidenceIdColumn;if($v -cmatch $IdPattern){$admin[$v]=$true}elseif($v){$bad++}}
  if($bad -gt 0 -or $admin.Count -lt 1){throw 'STOP: admin evidence file must contain only full 20-character Okta user IDs'}
 }
+$multi=New-Map;$multiUsed=0
+if($AdMultiAccountCsv){
+ Step 'Reading the multi-AD lookup'
+ $rows=Read-InputCsv $AdMultiAccountCsv 'Multi-AD lookup file'
+ $mc=Get-Columns $rows
+ foreach($c in @('EmployeeId','AccountsFound','Pattern','State','LookupComplete','LookupUtc')){if($mc -notcontains $c){throw "STOP: multi-AD lookup file has no '$c' column (it must be multi-ad-employees.csv from Get-MultiAdAccounts.ps1 v1.7 or later)"}}
+ foreach($r in $rows){$k=Get-Text $r 'EmployeeId';if($k){$multi[$k]=$r}}
+}
 $okStatuses=@($AllowedStatuses -split '[,;\s]+'|Where-Object{$_}|ForEach-Object{$_.ToUpperInvariant()})
 if($okStatuses.Count -lt 1){throw 'STOP: -AllowedStatuses is empty'}
 if($okStatuses -contains 'DEPROVISIONED'){throw 'STOP: DEPROVISIONED cannot be an allowed status'}
@@ -266,7 +286,7 @@ $knownStatuses=@('ACTIVE','PASSWORD_EXPIRED','PROVISIONED','STAGED','RECOVERY','
 foreach($st in $okStatuses){if($knownStatuses -notcontains $st){throw "STOP: -AllowedStatuses contains '$st', which is not an Okta user status (valid: $($knownStatuses -join ','))"}}
 
 Step 'Fingerprinting the input files'
-$hashes=[ordered]@{TerminationCsv=(Get-Sha256 $TerminationCsv);AdEvidenceCsv=(Get-Sha256 $AdEvidenceCsv);AdminEvidenceCsv=$(if($AdminEvidenceCsv){Get-Sha256 $AdminEvidenceCsv}else{''})}
+$hashes=[ordered]@{TerminationCsv=(Get-Sha256 $TerminationCsv);AdEvidenceCsv=(Get-Sha256 $AdEvidenceCsv);AdminEvidenceCsv=$(if($AdminEvidenceCsv){Get-Sha256 $AdminEvidenceCsv}else{''});AdMultiAccountCsv=$(if($AdMultiAccountCsv){Get-Sha256 $AdMultiAccountCsv}else{''})}
 
 # ================= Org pin =================
 $u=[uri]$OktaUrl;if($u.Scheme -ne 'https' -or $u.AbsolutePath -ne '/' -or $u.Query){throw 'STOP: -OktaUrl must be the bare https base URL'}
@@ -285,7 +305,7 @@ if($ResumeRunFolder){
  $runMeta=Get-Content -LiteralPath (Join-Path $run 'run.json') -Raw|ConvertFrom-Json
  if([string]$runMeta.ExpectedOrgId -cne $ExpectedOrgId){throw 'STOP: resume folder belongs to a different org'}
  if([string]$runMeta.Version -ne $Version){throw "STOP: this run folder was made by version $($runMeta.Version); start a new run with version $Version"}
- foreach($k in @('TerminationCsv','AdEvidenceCsv','AdminEvidenceCsv')){if([string]$(Get-Prop $runMeta.InputSha256 $k) -cne [string]$hashes[$k]){throw "STOP: $k differs from the file used when this run started (hash mismatch)"}}
+ foreach($k in @('TerminationCsv','AdEvidenceCsv','AdminEvidenceCsv','AdMultiAccountCsv')){if([string]$(Get-Prop $runMeta.InputSha256 $k) -cne [string]$hashes[$k]){throw "STOP: $k differs from the file used when this run started (hash mismatch)"}}
  Write-Host "Resuming run folder $run"
 }else{
  if(-not(Test-Path -LiteralPath $OutputRoot)){New-Item -ItemType Directory -Path $OutputRoot -Force|Out-Null}
@@ -429,6 +449,7 @@ foreach($e in $srcCount.Keys){
  if($chk -eq 'NOT_YET_PASSED'){$notYet++;continue}
  if($chk -ne 'PASSED'){continue}
  if(-not $byEmp.ContainsKey($e)){continue}
+ if($byEmp[$e].Count -gt 5){continue}
  foreach($c in $byEmp[$e].ToArray()){
   if($live.ContainsKey($c.Id) -and -not $live[$c.Id].ReadError -and (ConvertTo-BusinessDay $live[$c.Id].ReadUtc) -ge $readDay){continue}
   $cand=($c.Status -ne 'DEPROVISIONED')
@@ -487,9 +508,10 @@ $queueDefs=[ordered]@{
  'status-unsupported'=@('Pilot approver','Okta status is outside -AllowedStatuses. Decide policy for this status separately; not cleared by this run.')
  'read-errors'=@('Script operator','Okta read failed, was not completed, or is from an earlier business date. Re-run with -ResumeRunFolder; these users are read again.')
  'termination-date'=@('HR / report owner','Termination date is blank or not in the agreed -TerminationDateFormat. Correct it in the authoritative source; the row cannot be evaluated without a date.')
- 'source-issues'=@('HR / report owner','Blank or repeated employee ID in the termination report. Reconcile the source rows; repeated IDs are never collapsed automatically.')
+ 'source-issues'=@('HR / report owner','Blank or repeated employee ID, dates that disagree between repeated rows, or a placeholder employee ID (on more than 5 AD accounts or Okta users, e.g. 44444). Correct the source; a placeholder ID is never a person.')
 }
-$adQueue=@{ENABLED='ad-enabled';MULTIPLE_AD_ONE_ENABLED='ad-enabled';MULTIPLE_AD_ACCOUNTS='ad-ambiguous'}
+$adQueue=@{ENABLED='ad-enabled';MULTIPLE_AD_ONE_ENABLED='ad-enabled';MULTIPLE_AD_ACCOUNTS='ad-ambiguous';MULTIPLE_AD_DIFFERENT_NAMES='ad-ambiguous';PLACEHOLDER_ID_SUSPECTED='source-issues'}
+$samePerson=@('SAME_NAME_IN_SEVERAL_DOMAINS','SAME_PERSON_ADMIN_OR_SECONDARY','EMPLOYEE_NUMBER_ACCOUNT_PLUS_ONE','SAME_PERSON_SIMILAR_NAMES','ONLY_ONE_ACCOUNT_NOW')
 $adOk=@{DISABLED='AD_DISABLED';MULTIPLE_AD_ALL_DISABLED='ALL_AD_ACCOUNTS_DISABLED';NO_AD_ACCOUNT_FOUND='NO_AD_ACCOUNT'}
 $errQueue=@{LIVE_READ_STALE='read-errors';LIVE_READ_PENDING='read-errors';OKTA_NOT_FOUND_LIVE='okta-missing';OKTA_ID_DRIFT='okta-identity-drift';OKTA_NO_EMPLOYEE_NUMBER='okta-identity-drift';OKTA_EMPLOYEE_NUMBER_CHANGED='okta-identity-drift'}
 $idStatusFor=@{LIVE_READ_STALE='LIVE_READ_STALE';LIVE_READ_PENDING='MATCH_INDEX_ONLY';OKTA_NOT_FOUND_LIVE='NOT_FOUND_LIVE';OKTA_ID_DRIFT='MISMATCH';OKTA_NO_EMPLOYEE_NUMBER='NO_EMPLOYEE_NUMBER';OKTA_EMPLOYEE_NUMBER_CHANGED='MISMATCH'}
@@ -530,15 +552,29 @@ for($i=0;$i -lt $term.Count;$i++){
    if($idChk -eq 'PASSED'){$notes.Add($rep)}elseif($dc.Check -eq 'PASSED'){$hold.Add('SOURCE_DATES_DISAGREE');$q.Add('source-issues')}
   }
   if($adMap.ContainsKey($e)){$a=$adMap[$e];$adState=$a.State;$o.ADMatchCount=$a.MatchCount;$o.ADObjectId=$a.ObjectId;$o.ADDomain=$a.Domain;$o.ADVerifiedUtc=$a.VerifiedUtc}else{$adState='NOT_IN_AD_EXPORT'}
+  if($adState -eq 'MULTIPLE_AD_ACCOUNTS' -and $multi.ContainsKey($e)){
+   $M=$multi[$e];$lu=[DateTime]::MinValue;$okLu=[DateTime]::TryParse((Get-Text $M 'LookupUtc'),[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AdjustToUniversal,[ref]$lu)
+   $vu=[DateTime]::MinValue;$okVu=[DateTime]::TryParse([string]$o.ADVerifiedUtc,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AdjustToUniversal,[ref]$vu)
+   if($okLu -and $lu -ge [DateTime]::UtcNow.AddDays(-7) -and (-not $okVu -or $lu -ge $vu)){
+    $pt=Get-Text $M 'Pattern';$stM=Get-Text $M 'State';$multiUsed++;$notes.Add('AD_MULTI_LOOKUP')
+    $adState=$(
+     if((Get-Text $M 'LookupComplete') -ne 'YES'){'AD_MULTI_LOOKUP_INCOMPLETE'}
+     elseif($pt -eq 'PLACEHOLDER_ID_SUSPECTED'){'PLACEHOLDER_ID_SUSPECTED'}
+     elseif($samePerson -contains $pt){if($stM -eq 'ALL_DISABLED'){'MULTIPLE_AD_ALL_DISABLED'}elseif($stM -eq 'SOME_ENABLED' -or $stM -eq 'ALL_ENABLED'){'MULTIPLE_AD_ONE_ENABLED'}else{'AD_MULTI_LOOKUP_NOT_FOUND'}}
+     elseif($pt -eq 'DIFFERENT_NAMES'){'MULTIPLE_AD_DIFFERENT_NAMES'}
+     else{'AD_MULTI_LOOKUP_NOT_FOUND'})
+   }
+  }
   $o.ADState=$adState
   if($adOk.ContainsKey($adState)){$adBasis=$adOk[$adState]}
   else{
-   $hold.Add($(if($adState -like 'AD_*'){$adState}elseif($adState -eq 'MULTIPLE_AD_ONE_ENABLED'){'AD_ENABLED'}else{'AD_'+$adState}))
+   $hold.Add($(if($adState -like 'AD_*'){$adState}elseif($adState -eq 'MULTIPLE_AD_ONE_ENABLED'){'AD_ENABLED'}elseif($adState -eq 'PLACEHOLDER_ID_SUSPECTED'){'EMPLOYEE_ID_PLACEHOLDER_SUSPECTED'}else{'AD_'+$adState}))
    if($adQueue.ContainsKey($adState)){$q.Add($adQueue[$adState])}else{$q.Add('ad-evidence-incomplete')}
   }
   $cands=@();if($byEmp.ContainsKey($e)){$cands=$byEmp[$e].ToArray()}
   $o.OktaMatchCount=$cands.Count
   if($cands.Count -eq 0){$o.IdentityStatus='NOT_FOUND';$o.ClearancePath='NO_OKTA_ACCOUNT';$hold.Add('OKTA_NOT_FOUND');$q.Add('okta-missing')}
+  elseif($cands.Count -gt 5){$o.IdentityStatus='PLACEHOLDER_ID_SUSPECTED';if(-not $hold.Contains('EMPLOYEE_ID_PLACEHOLDER_SUSPECTED')){$hold.Add('EMPLOYEE_ID_PLACEHOLDER_SUSPECTED')};$q.Add('source-issues')}
   else{
    $views=@($cands|ForEach-Object{Get-AccountView $_ $e ($idChk -eq 'PASSED')})
    $errs=@($views|Where-Object{$_.Err})
@@ -650,6 +686,7 @@ $repeatedRows=0;foreach($k in $srcCount.Keys){if($srcCount[$k] -gt 1){$repeatedR
 $summary=[ordered]@{
  Version=$Version;GeneratedUtc=[DateTime]::UtcNow.ToString('o');RunFolder=$run;InputSha256=$hashes;OrgPinned=$true
  Source=[ordered]@{Rows=$term.Count;UniqueEmployeeIds=$srcCount.Count;BlankRows=$srcBlank;RowsWithRepeatedId=$repeatedRows;TerminationDateColumn=$TerminationDateColumn}
+ AdMultiLookup=[ordered]@{File=$(if($AdMultiAccountCsv){Split-Path -Leaf $AdMultiAccountCsv}else{''});EmployeeIds=$multi.Count;RowsUsingIt=$multiUsed}
  TerminationDates=[ordered]@{BusinessTimeZone=$tz.Id;Formats=($dateFormats -join ';');DateCheckedOn=$todayText;Rule='evaluated only when the termination date is before DateCheckedOn; no override';Checks=$dateCounts}
  AdEvidence=[ordered]@{Rows=$adMap.Count;SourceIdsMissingFromAdFile=$srcNotInAd;AdRowsNotInSource=$adNotInSource;LookupIncomplete=@($adMap.Values|Where-Object{$_.State -eq 'AD_LOOKUP_INCOMPLETE'}).Count;ObservedEmployeeIdColumn=$hasAdObserved;StatesPerSourceRow=$adCounts}
  OktaIndex=[ordered]@{Users=$byId.Count;Deprovisioned=$deprovCount;WithoutEmployeeNumber=$noEmp;EmployeeNumbersSharedByMoreThanOneUser=$sharedEmp;InvalidIdsExcluded=$badIds;StartedUtc=$ix.StartedUtc;FinishedUtc=$ix.FinishedUtc}
@@ -666,6 +703,7 @@ $lines.Add('Generated UTC: '+$summary.GeneratedUtc)
 $lines.Add(("Termination dates checked against {0} ({1}); only dates before it are evaluated" -f $todayText,$tz.Id))
 $lines.Add(("Source rows {0} | unique employee IDs {1} | blank {2} | rows with a repeated ID {3}" -f $term.Count,$srcCount.Count,$srcBlank,$repeatedRows))
 $lines.Add(("AD evidence rows {0} | source IDs missing from AD file {1} | AD rows not in source {2}" -f $adMap.Count,$srcNotInAd,$adNotInSource))
+$lines.Add(("Multi-AD lookup: {0} | employee IDs in it {1} | rows that used it {2}" -f $(if($AdMultiAccountCsv){'supplied'}else{'not supplied'}),$multi.Count,$multiUsed))
 $lines.Add(("Okta index users {0} | deprovisioned {1} | no employeeNumber {2} | employeeNumbers shared by >1 user {3}" -f $byId.Count,$deprovCount,$noEmp,$sharedEmp))
 foreach($pair in @(@('Termination date check',$dateCounts),@('AD state (per source row)',$adCounts),@('Identity',$idCounts),@('Clearance path',$pathCounts),@('Hold reasons',$holdCounts),@('Notes on cleared rows',$noteCounts),@('Exception queues',$queueCounts),@('Rows in two queues at once',$overlap),@('Held rows by Okta account source',$provCounts),@('AD team follow-up',$adTeamCounts),@('Cleared Okta accounts: sign-in after termination',$gapCounts),@('Cleared Okta accounts: admin roles',$adminCounts),@('Okta users without employeeNumber, by status',$noEmpStatusCounts),@('Okta users without employeeNumber, by source',$noEmpSourceCounts))){
  $lines.Add($pair[0]+':');foreach($k in $pair[1].Keys){$lines.Add(('  {0} {1}' -f $k,$pair[1][$k]))}

@@ -3,7 +3,7 @@
 This is a text copy for reading and review only. **Do not run it, and do not rebuild a script from it.**
 Run only the real `Get-MultiAdAccounts.ps1`, installed with the update command. Its fingerprint must be:
 
-`1F37B8E8E4A89DBB2E3616ABE1530B39B160C271B7786812C13B6703229A4D51`
+`F7628B4AE8748F8FD5252D262A8E70983DB0984D09E020AA3BD51321AACA7563`
 
 ````powershell
 # Get-MultiAdAccounts | Windows PowerShell 5.1 | READ-ONLY: Get-ADUser lookups only, nothing in AD or Okta is changed
@@ -18,7 +18,11 @@ Run only the real `Get-MultiAdAccounts.ps1`, installed with the update command. 
 # Needs the ActiveDirectory module (RSAT) and normal read access to user objects.
 # Writes, in the run folder (identifiers; keep it there):
 #   multi-ad-accounts.csv   one row per AD account found
-#   multi-ad-employees.csv  one row per employee ID with the pattern and state
+#   multi-ad-employees.csv  one row per employee ID with the pattern and state (v1.7+ uses it as AD evidence)
+# Patterns treated as one person by v1.7: SAME_NAME_IN_SEVERAL_DOMAINS, SAME_PERSON_ADMIN_OR_SECONDARY,
+#  EMPLOYEE_NUMBER_ACCOUNT_PLUS_ONE (one account named after the employee number plus exactly one other),
+#  SAME_PERSON_SIMILAR_NAMES (all names share a 4-letter piece), ONLY_ONE_ACCOUNT_NOW.
+# Never: DIFFERENT_NAMES, NOT_FOUND_NOW, PLACEHOLDER_ID_SUSPECTED (more than 5 accounts on one ID).
 # Prints counts only (no identifiers), so the screen output is safe to share.
 [CmdletBinding()]
 param([string]$RunFolder='',[string]$OutputRoot='',[string[]]$Server=@(),[string]$EmployeeIdAttribute='employeeID')
@@ -45,7 +49,7 @@ if($targets.Count -eq 0){$targets=@('');Write-Host 'Searching the current domain
 else{Write-Host ("Searching: {0}" -f ($targets -join ', '))}
 
 $props=@($EmployeeIdAttribute,'Enabled','SamAccountName','UserPrincipalName','DistinguishedName','whenCreated','lastLogonTimestamp','ObjectGUID')
-$accounts=New-Object 'System.Collections.Generic.List[object]';$failed=New-Object 'System.Collections.Generic.List[string]'
+$accounts=New-Object 'System.Collections.Generic.List[object]';$failed=New-Object 'System.Collections.Generic.List[string]';$failedIds=@{};$lookupUtc=[DateTime]::UtcNow.ToString('o')
 $n=0
 foreach($id in $ids){
  $n++;if(($n % 25) -eq 0 -or $n -eq $ids.Count){Write-Host ("[{0}] looked up {1} of {2}" -f (Get-Date).ToString('HH:mm:ss'),$n,$ids.Count)}
@@ -59,7 +63,7 @@ foreach($id in $ids){
     $wc='';if($u.whenCreated){$wcd=$u.whenCreated;$wc=$wcd.ToString('yyyy-MM-dd')}
     $accounts.Add([pscustomobject][ordered]@{EmployeeId=$id;Server=$s;SamAccountName=[string]$u.SamAccountName;UserPrincipalName=[string]$u.UserPrincipalName;Enabled=[string]$u.Enabled;DistinguishedName=[string]$u.DistinguishedName;WhenCreated=$wc;LastLogonApprox=$ll;ObjectGUID=[string]$u.ObjectGUID})
    }
-  }catch{$failed.Add($s)}
+  }catch{$failed.Add($s);$failedIds[$id]=$true}
  }
 }
 
@@ -71,15 +75,20 @@ foreach($id in $ids){
  $sams=@($mine|ForEach-Object{$_.SamAccountName.ToLowerInvariant()})
  $bases=@($sams|ForEach-Object{$_ -replace $marker,''}|Sort-Object -Unique)
  $marked=@($sams|Where-Object{$_ -match $marker}).Count
+ $idl=$id.ToLowerInvariant();$others=@($sams|Where-Object{$_ -ne $idl})
+ $similar=$false;if($sams.Count -gt 1){$f0=$sams[0];$similar=$true;foreach($o in $sams){$hit=$false;for($k=0;$k -le $f0.Length-4;$k++){if($o.Contains($f0.Substring($k,4))){$hit=$true;break}};if(-not $hit){$similar=$false}}}
  $pattern=$(
-  if($mine.Count -eq 0){'NOT_FOUND_NOW'}
+  if($mine.Count -gt 5){'PLACEHOLDER_ID_SUSPECTED'}
+  elseif($mine.Count -eq 0){'NOT_FOUND_NOW'}
   elseif($mine.Count -eq 1){'ONLY_ONE_ACCOUNT_NOW'}
   elseif(@($sams|Sort-Object -Unique).Count -eq 1){'SAME_NAME_IN_SEVERAL_DOMAINS'}
   elseif($bases.Count -eq 1 -and $marked -gt 0){'SAME_PERSON_ADMIN_OR_SECONDARY'}
+  elseif($sams -contains $idl -and $others.Count -eq 1){'EMPLOYEE_NUMBER_ACCOUNT_PLUS_ONE'}
+  elseif($similar){'SAME_PERSON_SIMILAR_NAMES'}
   else{'DIFFERENT_NAMES'})
  $en=@($mine|Where-Object{$_.Enabled -eq 'True'}).Count
  $state=$(if($mine.Count -eq 0){'-'}elseif($en -eq 0){'ALL_DISABLED'}elseif($en -eq $mine.Count){'ALL_ENABLED'}else{'SOME_ENABLED'})
- $emp.Add([pscustomobject][ordered]@{EmployeeId=$id;AccountsFound=$mine.Count;Pattern=$pattern;State=$state;EnabledCount=$en;SamAccountNames=($sams -join ';')})
+ $emp.Add([pscustomobject][ordered]@{EmployeeId=$id;AccountsFound=$mine.Count;Pattern=$pattern;State=$state;EnabledCount=$en;LookupComplete=$(if($failedIds.ContainsKey($id)){'NO'}else{'YES'});LookupUtc=$lookupUtc;LookupServers=(@($targets|ForEach-Object{if($_){$_}else{'(current domain)'}}) -join ';');SamAccountNames=($sams -join ';')})
 }
 $accounts|Export-Csv -LiteralPath (Join-Path $RunFolder 'multi-ad-accounts.csv') -NoTypeInformation -Encoding UTF8
 $emp|Export-Csv -LiteralPath (Join-Path $RunFolder 'multi-ad-employees.csv') -NoTypeInformation -Encoding UTF8

@@ -3,7 +3,7 @@
 This is a text copy for reading and review only. **Do not run it, and do not rebuild a script from it.**
 Run only the real `leaver-config.psd1`, installed with the update command. Its fingerprint must be:
 
-`DF528002E4BBAB526861170E4EEFEF0B9303A1E6DA8D7689E01C2A572F4241DF`
+`076EC051A1935210E09CD432AFB79C05682E5E56B5AE5D2713A75A00311A8545`
 
 ````powershell
 # Okta leaver reconciliation - your work values. Fill in once; keep this file on the work machine.
@@ -40,6 +40,9 @@ Run only the real `leaver-config.psd1`, installed with the update command. Its f
 
     # Reuse a finished Okta index from an earlier run today (same org) instead of downloading all users again
     ReuseSameDayIndex     = $true
+
+    # Multi-AD lookup from Get-MultiAdAccounts.ps1: '' = use the newest one found in the run folders, 'none' = off, or a file path
+    AdMultiAccountCsv     = ''
 
     # Run folder parent; '' = %USERPROFILE%\OktaLeaverReconcile
     OutputRoot            = ''

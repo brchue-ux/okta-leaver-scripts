@@ -27,6 +27,7 @@ Before reading anything else, run `Test-LeaverRun.ps1` on the run folder. It rea
 | `summary.json` | The same counts plus input-file hashes, rules used and timings. |
 | `all-rows.csv` | One row per termination-report row, in source order, keyed `R000001`… |
 | `clearance-manifest.csv` | **One row per Okta account** to clear. A leaver with two live accounts has two rows; `SourceRowKeys` lists the report rows behind each account. |
+| `multi-ad-employees.csv`, `multi-ad-accounts.csv` | Written by `Get-MultiAdAccounts.ps1`: every AD account for employees with several, and whether they look like one person (`Pattern`). Used as AD evidence by the next reconciliation when at most 7 days old. |
 | `ad-team-followup.csv` | For the AD team: leavers whose AD account is still enabled (held), and cleared leavers with no AD account at all. |
 | `already-deprovisioned.csv` | Rows already done in Okta. |
 | `excluded-future-termination.csv` | Rows whose termination date has not passed. Re-run after the date. |
@@ -51,7 +52,10 @@ Before reading anything else, run `Test-LeaverRun.ps1` on the run folder. It rea
 | `TERMINATION_DATE_MISSING` / `_INVALID` | The date is blank or not in the agreed format. | A corrected date from the authoritative HR source. Never infer it from AD or Okta. |
 | `SOURCE_ID_BLANK` | The report row has no employee ID. | Correct the source. |
 | `SOURCE_DATES_DISAGREE` | The employee appears on several report rows and not all of them have a passed date. | The report owner corrects the dates. (When every row has a passed date the employee clears, with the note `SOURCE_ID_REPEATED_*`.) |
-| `AD_MULTIPLE_AD_ACCOUNTS` | More than one AD account carries the ID, and the AD file does not give each account's state. | The AD export lists each account's status separated by `;` in `ADStatus` and `UpstreamDisabled`. |
+| `AD_MULTIPLE_AD_ACCOUNTS` | More than one AD account carries the ID, and neither the AD file nor a multi-AD lookup gives each account's state. | Run `Get-MultiAdAccounts.ps1` (read-only AD lookup), then the reconciliation again; it picks the lookup up automatically. |
+| `AD_MULTIPLE_DIFFERENT_NAMES` | The multi-AD lookup found accounts with unrelated names on one employee ID. They may be different people. | A person checks `multi-ad-employees.csv` and the AD owners correct the IDs. |
+| `AD_MULTI_LOOKUP_INCOMPLETE` / `AD_MULTI_LOOKUP_NOT_FOUND` | The multi-AD lookup failed for this ID, or found no account now. | Run `Get-MultiAdAccounts.ps1` again against every domain. |
+| `EMPLOYEE_ID_PLACEHOLDER_SUSPECTED` | The ID is on more than 5 AD accounts or Okta users (for example a value like 44444). It is a placeholder, not a person. | HR supplies the real employee ID. Never act on a placeholder. |
 | `AD_ENABLED` | An AD account for the leaver is still enabled. This is what a rehire looks like, so the Okta account is not touched. | The AD team (see `ad-team-followup.csv`) either disables it, and the next run clears the row, or confirms a rehire. |
 | `POSSIBLE_REHIRE_RECENT_SIGN_IN` | A live Okta account was signed into during the last 30 days although the termination is older than 30 days: someone is using it. | HR confirms whether the person was rehired or converted. |
 | `AD_LOOKUP_INCOMPLETE`, `AD_EVIDENCE_*`, `AD_STATUS_UNCLEAR`, `AD_MATCH_COUNT_UNREADABLE`, `AD_NOT_IN_AD_EXPORT`, `AD_EMPLOYEE_ID_DISAGREES` | The AD evidence is incomplete or inconsistent. | Re-run the AD lookup for those IDs. |
@@ -62,6 +66,7 @@ Before reading anything else, run `Test-LeaverRun.ps1` on the run folder. It rea
 Notes are information only, never holds. The others are `AD_DISABLED`, `ALL_AD_ACCOUNTS_DISABLED`, `DUPLICATE_ONE_LIVE`, `DUPLICATE_MULTIPLE_LIVE`, `SOURCE_ID_REPEATED_*`, `SUSPENDED_REVIEW`, `NO_TIMESTAMP`, `ADMIN`, `ALREADY_DEPROVISIONED` and `ALL_MATCHES_DEPROVISIONED`. These deserve attention:
 
 - `CREATED_AFTER_TERMINATION` / `ACTIVATED_AFTER_TERMINATION`: the Okta account was created or activated after the person left. Usually a bulk import or migration that loaded people who had already left; not rehire evidence by itself, so information only.
+- `AD_MULTI_LOOKUP`: the AD basis came from the multi-AD lookup (one person, every account disabled).
 - `NO_AD_ACCOUNT`: HR says terminated and no AD account exists. It clears (every Okta account is meant to have an AD account via the scheduled import), and the row is listed in `ad-team-followup.csv`.
 
 - `SIGNED_IN_AFTER_TERMINATION`: someone used the account after the termination date. The column `SignInDaysAfterTermination` gives the gap in days, and the summary buckets the cleared rows into **1–3 days** (normal offboarding lag), **4–30 days** (slow offboarding; worth a look) and **31+ days** (likely a wrong termination date, a rehire or shared use: investigate before acting).

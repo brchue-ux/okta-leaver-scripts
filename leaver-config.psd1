@@ -33,6 +33,9 @@
     # Reuse a finished Okta index from an earlier run today (same org) instead of downloading all users again
     ReuseSameDayIndex     = $true
 
+    # Multi-AD lookup from Get-MultiAdAccounts.ps1: '' = use the newest one found in the run folders, 'none' = off, or a file path
+    AdMultiAccountCsv     = ''
+
     # Run folder parent; '' = %USERPROFILE%\OktaLeaverReconcile
     OutputRoot            = ''
 

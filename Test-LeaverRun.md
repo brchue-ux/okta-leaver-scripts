@@ -3,7 +3,7 @@
 This is a text copy for reading and review only. **Do not run it, and do not rebuild a script from it.**
 Run only the real `Test-LeaverRun.ps1`, installed with the update command. Its fingerprint must be:
 
-`64F09A77B2ECC4C0840F9926CF9A4258A02B6065C99067F80C4F02D81636AF0A`
+`D230C283366D545D59FAA42F651439CEFF04F2B25F1FA2A0A5D0C76B73FB3747`
 
 ````powershell
 # Test-LeaverRun | Windows PowerShell 5.1 | READ-ONLY self-check of a finished reconciliation run folder
@@ -34,7 +34,7 @@ $yes=@($rows|Where-Object{$_.WouldClear -eq 'YES'})
 Write-Host ("Run folder checked: {0}" -f (Split-Path -Leaf $RunFolder))
 Write-Host ("Script version {0} | rows {1} | date checked {2}" -f $sum.Version,$rows.Count,$sum.TerminationDates.DateCheckedOn)
 Write-Host ''
-if(-not ([string]$sum.Version).StartsWith('1.6')){Write-Host ("This self-check is for v1.6.x runs; this run was made by v{0}. Use the self-check that came with that version." -f $sum.Version);exit 1}
+if(-not ([string]$sum.Version).StartsWith('1.')){Write-Host ("This self-check is for v1.6 and later runs; this run was made by v{0}. Use the self-check that came with that version." -f $sum.Version);exit 1}
 $okAd=@('DISABLED','MULTIPLE_AD_ALL_DISABLED','NO_AD_ACCOUNT_FOUND')
 $yesIds=@{};foreach($y in $yes){foreach($id in @($y.OktaLiveIds -split ';'|Where-Object{$_})){$yesIds[$id]=$true};if(-not $y.OktaLiveIds){foreach($id in @($y.OktaUserId -split ';'|Where-Object{$_})){$yesIds[$id]=$true}}}
 $manIds=@{};foreach($m in $man){$manIds[$m.OktaUserId]=$true}
@@ -58,6 +58,7 @@ Check 'not-yet-terminated rows never clear' (@($rows|Where-Object{$_.ClearancePa
 Check 'missing or invalid dates never clear' (@($rows|Where-Object{($_.TerminationDateCheck -eq 'MISSING' -or $_.TerminationDateCheck -eq 'INVALID') -and $_.WouldClear -ne 'NO'}).Count)
 $futIds=@{};foreach($f in @($rows|Where-Object{$_.ClearancePath -eq 'EXCLUDED_FUTURE_TERMINATION' -and $_.EmployeeId})){$futIds[$f.EmployeeId]=$true}
 Check 'no employee with a not-yet-passed row clears on another row' (@($yes|Where-Object{$futIds.ContainsKey($_.EmployeeId)}).Count)
+Check 'cleared: no employee ID with more than 5 Okta accounts (placeholder guard)' (@($man|Group-Object EmployeeId|Where-Object{$_.Count -gt 5}).Count)
 Check 'every held row has a reason' (@($rows|Where-Object{$_.ClearancePath -eq 'HOLD' -and -not $_.HoldReasons}).Count)
 Write-Host ''
 $paths=@($rows|Group-Object ClearancePath|Sort-Object Count -Descending)
