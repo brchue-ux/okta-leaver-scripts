@@ -14,7 +14,7 @@ param(
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version 2
 if(-not $ConfigPath){$ConfigPath=Join-Path $PSScriptRoot 'leaver-config.psd1'}
-if(-not $ScriptPath){$ScriptPath=Join-Path $PSScriptRoot 'Invoke-OktaLeaverReconcile-v1.5.1.ps1'}
+if(-not $ScriptPath){$ScriptPath=Join-Path $PSScriptRoot 'Invoke-OktaLeaverReconcile-v1.5.2.ps1'}
 function Stop-Pre([string]$Msg){Write-Host "PREFLIGHT STOP: $Msg" -ForegroundColor Red;exit 1}
 
 if(-not(Test-Path -LiteralPath $ConfigPath -PathType Leaf)){Stop-Pre "config file not found: $ConfigPath"}

@@ -1,12 +1,12 @@
-# Invoke-OktaLeaverReconcile-v1.5.1.ps1: Main reconciliation script (read-only copy for review)
+# Invoke-OktaLeaverReconcile-v1.5.2.ps1: Main reconciliation script (read-only copy for review)
 
 This is a text copy for reading and review only. **Do not run it, and do not rebuild a script from it.**
-Run only the real `Invoke-OktaLeaverReconcile-v1.5.1.ps1`, installed with the update command. Its fingerprint must be:
+Run only the real `Invoke-OktaLeaverReconcile-v1.5.2.ps1`, installed with the update command. Its fingerprint must be:
 
-`ACA38C67084AEDF8D9491B0AC655AAF201BD0A0ECD67062FF2FC77DD67EB8D6C`
+`EC3E25A757C2A6A07FBA4BBD3F862A39C495A667A8C94415479963EC8BE8CEA8`
 
 ````powershell
-# Invoke-OktaLeaverReconcile v1.5.1 | Windows PowerShell 5.1 | READ-ONLY: GET requests only | ExecutionEligible is always NO
+# Invoke-OktaLeaverReconcile v1.5.2 | Windows PowerShell 5.1 | READ-ONLY: GET requests only | ExecutionEligible is always NO
 #
 # Full-population reconciliation of the termination report against AD evidence and Okta.
 # Nothing is written to Okta. The output is a report and a technical clearance manifest, not a command queue.
@@ -112,7 +112,7 @@ param(
  [ValidateRange(1,10000000)][int]$EstimatedUsers=125000
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version 2
-$Version='1.5.1'
+$Version='1.5.2'
 $IdPattern='^00u[A-Za-z0-9]{17}$'
 if(-not $OutputRoot){$OutputRoot=Join-Path $env:USERPROFILE 'OktaLeaverReconcile'}
 
@@ -143,7 +143,7 @@ function ConvertTo-TermDay([string]$Text){
  if([datetime]::TryParseExact($t,$script:dateFormats,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::None,[ref]$d)){return $d.Date}
  return $null
 }
-function Get-BusinessToday{return [TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow,$script:tz).Date}
+function Get-BusinessToday{if($null -eq $script:sessionDay){$script:sessionDay=[TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow,$script:tz).Date};return $script:sessionDay}
 function ConvertTo-BusinessDay([string]$UtcText){
  if(-not $UtcText){return $null}
  try{$u=[DateTimeOffset]::Parse($UtcText,[Globalization.CultureInfo]::InvariantCulture).UtcDateTime;return [TimeZoneInfo]::ConvertTimeFromUtc($u,$script:tz).Date}catch{return $null}
@@ -180,8 +180,10 @@ $term=Read-InputCsv $TerminationCsv 'Termination report'
 $tcols=Get-Columns $term
 if($tcols -notcontains $EmployeeIdColumn){throw "STOP: termination report has no '$EmployeeIdColumn' column (use -EmployeeIdColumn)"}
 if($tcols -notcontains $TerminationDateColumn){throw "STOP: termination report has no '$TerminationDateColumn' column (use -TerminationDateColumn). Termination dates are required."}
+$script:sessionDay=$null
 $tz=$null;try{$tz=[TimeZoneInfo]::FindSystemTimeZoneById($BusinessTimeZone)}catch{}
 if($null -eq $tz){throw "STOP: -BusinessTimeZone '$BusinessTimeZone' is not a known time zone ID (example: 'Eastern Standard Time')"}
+$null=Get-BusinessToday  # business day is fixed once, at start: a run that crosses midnight keeps one date
 $dateFormats=[string[]]@($TerminationDateFormat -split ';'|ForEach-Object{$_.Trim()}|Where-Object{$_})
 if($dateFormats.Count -lt 1){throw 'STOP: -TerminationDateFormat is empty'}
 $srcCount=New-Map;$srcBlank=0;$srcDate=New-Map;$srcSig=New-Map
@@ -379,7 +381,7 @@ foreach($e in $srcCount.Keys){
  if($srcCount[$e] -ne 1 -or -not $byEmp.ContainsKey($e)){continue}
  $one=($byEmp[$e].Count -eq 1);$adOff=($adMap.ContainsKey($e) -and $adMap[$e].State -eq 'DISABLED')
  foreach($c in $byEmp[$e].ToArray()){
-  if($live.ContainsKey($c.Id) -and -not $live[$c.Id].ReadError -and (ConvertTo-BusinessDay $live[$c.Id].ReadUtc) -eq $readDay){continue}
+  if($live.ContainsKey($c.Id) -and -not $live[$c.Id].ReadError -and (ConvertTo-BusinessDay $live[$c.Id].ReadUtc) -ge $readDay){continue}
   $cand=($one -and $adOff -and $c.Status -ne 'DEPROVISIONED')
   $targets.Add([pscustomobject]@{Id=$c.Id;Capture=$cand;Roles=($cand -and -not $SkipAdminRoleCheck)})
  }
@@ -470,7 +472,7 @@ for($i=0;$i -lt $term.Count;$i++){
    foreach($cd in $cands){
     $s=$cd.Status;$L2=$null
     if($live.ContainsKey($cd.Id)){$L2=$live[$cd.Id]}
-    if($null -ne $L2 -and -not $L2.ReadError -and (ConvertTo-BusinessDay $L2.ReadUtc) -eq $today){$s=$L2.LiveStatus;$provs.Add(($L2.ProviderType+':'+$L2.ProviderName))}else{$allLive=$false;$provs.Add('?')}
+    if($null -ne $L2 -and -not $L2.ReadError -and (ConvertTo-BusinessDay $L2.ReadUtc) -ge $today){$s=$L2.LiveStatus;$provs.Add(($L2.ProviderType+':'+$L2.ProviderName))}else{$allLive=$false;$provs.Add('?')}
     if($s -ne 'DEPROVISIONED'){$liveIds.Add($cd.Id)}
    }
    $o.OktaLiveIds=($liveIds -join ';');$o.OktaProvider=($provs -join ';');$o.StatusSource=$(if($allLive){'LIVE'}else{'INDEX'})
@@ -482,7 +484,7 @@ for($i=0;$i -lt $term.Count;$i++){
    $c=$cands[0];$o.OktaUserId=$c.Id;$o.OktaStatus=$c.Status;$o.StatusSource='INDEX';$o.IdentityStatus='MATCH_INDEX_ONLY';$lastLogin=$c.LastLogin;$haveUser=$true
    if($live.ContainsKey($c.Id)){
     $L=$live[$c.Id];$o.LiveReadUtc=$L.ReadUtc
-    if((ConvertTo-BusinessDay $L.ReadUtc) -ne $today){$o.IdentityStatus='LIVE_READ_STALE';$hold.Add('LIVE_READ_STALE');$q.Add('read-errors');$haveUser=$false}
+    if((ConvertTo-BusinessDay $L.ReadUtc) -lt $today){$o.IdentityStatus='LIVE_READ_STALE';$hold.Add('LIVE_READ_STALE');$q.Add('read-errors');$haveUser=$false}
     elseif($L.ReadError){$o.IdentityStatus=$L.ReadError;$hold.Add($L.ReadError);$q.Add('read-errors');$haveUser=$false}
     elseif($L.LiveStatus -eq 'NOT_FOUND'){$o.IdentityStatus='NOT_FOUND_LIVE';$hold.Add('OKTA_NOT_FOUND_LIVE');$q.Add('okta-missing');$haveUser=$false}
     else{
