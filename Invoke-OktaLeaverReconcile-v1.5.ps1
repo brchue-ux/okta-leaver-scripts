@@ -1,4 +1,4 @@
-# Invoke-OktaLeaverReconcile v1.4 | Windows PowerShell 5.1 | READ-ONLY: GET requests only | ExecutionEligible is always NO
+# Invoke-OktaLeaverReconcile v1.5 | Windows PowerShell 5.1 | READ-ONLY: GET requests only | ExecutionEligible is always NO
 #
 # Full-population reconciliation of the termination report against AD evidence and Okta.
 # Nothing is written to Okta. The output is a report and a technical clearance manifest, not a command queue.
@@ -63,7 +63,13 @@
 #  which tells AD investigators which domain to search. Repeated source IDs are split into
 #  SOURCE_ID_REPEATED_IDENTICAL (rows identical in every column) and SOURCE_ID_REPEATED_CONFLICTING.
 #  Exception files carry blank Resolution, ResolvedBy, ResolvedOn, EvidenceRef columns for the investigators.
-#  Notes (not holds): SIGNED_IN_AFTER_TERMINATION, NO_TIMESTAMP, SUSPENDED_REVIEW, ADMIN,
+#  ADMIN ROLES: every clearance candidate's Okta admin roles are read (GET /users/{id}/roles, includes group-assigned
+#   roles) unless -SkipAdminRoleCheck. Column AdminRoles = role types, NONE, or CHECK_FAILED_HTTP_x (non-fatal).
+#   Cleared rows get the note ADMIN_ROLE when any role exists, ADMIN_NOT_CHECKED when the read failed.
+#  SignInDaysAfterTermination: days between the termination date and the last sign-in, when the sign-in is later.
+#   The summary buckets cleared rows into 1-3, 4-30 and 31+ days (31+ suggests a wrong date, a rehire or shared use).
+#  The summary breaks down Okta users with no employeeNumber by status and by account source (credentials.provider).
+#  Notes (not holds): SIGNED_IN_AFTER_TERMINATION, NO_TIMESTAMP, SUSPENDED_REVIEW, ADMIN_ROLE, ADMIN,
 #   ADMIN_NOT_CHECKED. ExecutionEligible is NO on every row.
 #
 # RESUME: every stage checkpoints to the run folder. Re-run with -ResumeRunFolder <run folder> and the same input
@@ -93,11 +99,12 @@ param(
  [string]$AdminEvidenceCsv='',
  [string]$AdminEvidenceIdColumn='UserId',
  [switch]$CaptureAccess,
+ [switch]$SkipAdminRoleCheck,
  [ValidateRange(10,3000)][int]$MaxRequestsPerMinute=300,
  [ValidateRange(1,10000000)][int]$EstimatedUsers=125000
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version 2
-$Version='1.4'
+$Version='1.5'
 $IdPattern='^00u[A-Za-z0-9]{17}$'
 if(-not $OutputRoot){$OutputRoot=Join-Path $env:USERPROFILE 'OktaLeaverReconcile'}
 
@@ -265,7 +272,7 @@ function Get-Header($Resp,[string]$Name){
 }
 function Get-Read([string]$Url,[switch]$Allow404){
  $uri=[uri]$Url;$path=$uri.AbsolutePath
- $allowed=($path -ceq '/api/v1/users' -or $path -cmatch '^/api/v1/users/00u[A-Za-z0-9]{17}(?:/(?:groups|appLinks))?$')
+ $allowed=($path -ceq '/api/v1/users' -or $path -cmatch '^/api/v1/users/00u[A-Za-z0-9]{17}(?:/(?:groups|appLinks|roles))?$')
  if($uri.Scheme -ne 'https' -or $uri.Authority -ine $script:origin -or -not $allowed){throw 'Blocked GET endpoint'}
  for($attempt=1;$attempt -le 6;$attempt++){
   $wait=$script:gapMs-($script:reqClock.ElapsedMilliseconds-$script:lastReqMs);if($wait -gt 0){Start-Sleep -Milliseconds $wait}
@@ -311,7 +318,7 @@ while($ix.Stage -ne 'DONE'){
  $page=New-Object 'System.Collections.Generic.List[object]'
  foreach($x in @($resp.Data)){
   if($null -eq $x){continue}
-  $page.Add([pscustomobject]@{Id=[string]$(Get-Prop $x 'id');EmployeeNumber=([string]$(Get-Prop (Get-Prop $x 'profile') 'employeeNumber')).Trim();Status=[string]$(Get-Prop $x 'status');LastLogin=(ConvertTo-IsoText (Get-Prop $x 'lastLogin'));StatusChanged=(ConvertTo-IsoText (Get-Prop $x 'statusChanged'));Listing=[string]$ix.Stage})
+  $page.Add([pscustomobject]@{Id=[string]$(Get-Prop $x 'id');EmployeeNumber=([string]$(Get-Prop (Get-Prop $x 'profile') 'employeeNumber')).Trim();Status=[string]$(Get-Prop $x 'status');ProviderType=[string]$(Get-Prop (Get-Prop (Get-Prop $x 'credentials') 'provider') 'type');LastLogin=(ConvertTo-IsoText (Get-Prop $x 'lastLogin'));StatusChanged=(ConvertTo-IsoText (Get-Prop $x 'statusChanged'));Listing=[string]$ix.Stage})
  }
  Add-CsvRows $page $idxCsv
  $next=Get-NextLink $resp.Link
@@ -333,10 +340,10 @@ if(-not(Test-Path -LiteralPath $idxCsv)){throw 'STOP: Okta index is empty'}
 $byId=New-Map;$badIds=0
 Import-Csv -LiteralPath $idxCsv|ForEach-Object{if($_.Id -cnotmatch $IdPattern){$badIds++;return};$byId[$_.Id]=$_}
 if($badIds -gt 0){Write-Warning "$badIds index rows had an ID that is not a full 20-character Okta user ID; excluded from matching"}
-$byEmp=New-Map;$noEmp=0;$deprovCount=0
+$byEmp=New-Map;$noEmp=0;$deprovCount=0;$noEmpStatus=New-Object 'System.Collections.Generic.List[string]';$noEmpSource=New-Object 'System.Collections.Generic.List[string]'
 foreach($v in $byId.Values){
  if($v.Status -eq 'DEPROVISIONED'){$deprovCount++}
- $e=([string]$v.EmployeeNumber).Trim();if(-not $e){$noEmp++;continue}
+ $e=([string]$v.EmployeeNumber).Trim();if(-not $e){$noEmp++;$noEmpStatus.Add([string]$v.Status);$noEmpSource.Add($(if($v.ProviderType){[string]$v.ProviderType}else{'UNKNOWN'}));continue}
  if(-not $byEmp.ContainsKey($e)){$byEmp[$e]=New-Object 'System.Collections.Generic.List[object]'}
  $byEmp[$e].Add($v)
 }
@@ -355,14 +362,15 @@ foreach($e in $srcCount.Keys){
  $one=($byEmp[$e].Count -eq 1);$adOff=($adMap.ContainsKey($e) -and $adMap[$e].State -eq 'DISABLED')
  foreach($c in $byEmp[$e].ToArray()){
   if($live.ContainsKey($c.Id) -and -not $live[$c.Id].ReadError -and (ConvertTo-BusinessDay $live[$c.Id].ReadUtc) -eq $readDay){continue}
-  $targets.Add([pscustomobject]@{Id=$c.Id;Capture=($one -and $adOff -and $c.Status -ne 'DEPROVISIONED')})
+  $cand=($one -and $adOff -and $c.Status -ne 'DEPROVISIONED')
+  $targets.Add([pscustomobject]@{Id=$c.Id;Capture=$cand;Roles=($cand -and -not $SkipAdminRoleCheck)})
  }
 }
 Write-Host ("Live reads needed this session: {0:N0} (skipped, termination date not yet passed: {1:N0})" -f $targets.Count,$notYet)
 $clock=[Diagnostics.Stopwatch]::StartNew();$streak=0
 for($i=0;$i -lt $targets.Count;$i++){
  $id=$targets[$i].Id
- $res=[ordered]@{OktaUserId=$id;ReadUtc=[DateTime]::UtcNow.ToString('o');LiveId='';LiveEmployeeNumber='';LiveStatus='';LastLogin='';ProviderType='';ProviderName='';AppLinkCount='';OktaGroupCount='';OktaGroupIds='';ReadError=''}
+ $res=[ordered]@{OktaUserId=$id;ReadUtc=[DateTime]::UtcNow.ToString('o');LiveId='';LiveEmployeeNumber='';LiveStatus='';LastLogin='';ProviderType='';ProviderName='';AdminRoles='';AppLinkCount='';OktaGroupCount='';OktaGroupIds='';ReadError=''}
  try{
   $r=Get-Read ($base+'/api/v1/users/'+$id) -Allow404
   if($r.Status -eq 404){$res.LiveStatus='NOT_FOUND'}
@@ -370,6 +378,10 @@ for($i=0;$i -lt $targets.Count;$i++){
    $res.LiveId=[string]$(Get-Prop $r.Data 'id');$res.LiveEmployeeNumber=([string]$(Get-Prop (Get-Prop $r.Data 'profile') 'employeeNumber')).Trim()
    $res.LiveStatus=[string]$(Get-Prop $r.Data 'status');$res.LastLogin=ConvertTo-IsoText (Get-Prop $r.Data 'lastLogin')
    $prov=Get-Prop (Get-Prop $r.Data 'credentials') 'provider';$res.ProviderType=[string]$(Get-Prop $prov 'type');$res.ProviderName=[string]$(Get-Prop $prov 'name')
+   if($targets[$i].Roles){
+    try{$rr=Get-Read ($base+'/api/v1/users/'+$id+'/roles');$types=@(@($rr.Data)|Where-Object{$null -ne $_}|ForEach-Object{$t=[string]$(Get-Prop $_ 'type');$l=[string]$(Get-Prop $_ 'label');if($t -eq 'CUSTOM' -and $l){'CUSTOM:'+$l}else{$t}}|Sort-Object -Unique);$res.AdminRoles=$(if($types.Count -gt 0){$types -join ';'}else{'NONE'})}
+    catch{$m2=$_.Exception.Message;if($m2 -eq 'HTTP_401'){throw};if($m2 -notlike 'HTTP_*'){throw};$res.AdminRoles='CHECK_FAILED_'+$m2}
+   }
    if($CaptureAccess -and $targets[$i].Capture){
     $links=@((Get-Read ($base+'/api/v1/users/'+$id+'/appLinks')).Data)
     $res.AppLinkCount=@($links|Where-Object{$null -ne $_ -and (Get-Prop $_ 'appInstanceId')}|ForEach-Object{Get-Prop $_ 'appInstanceId'}|Sort-Object -Unique).Count
@@ -413,7 +425,7 @@ $all=New-Object 'System.Collections.Generic.List[object]'
 for($i=0;$i -lt $term.Count;$i++){
  $src=$term[$i];$e=Get-Text $src $EmployeeIdColumn
  $o=[ordered]@{SourceRowKey=('R{0:D6}' -f ($i+1));EmployeeId=$e;OktaUserId='';OktaMatchCount='';IdentityStatus='';ADState='';ADMatchCount='';ADObjectId='';ADDomain='';ADVerifiedUtc='';
-  OktaStatus='';StatusSource='';ClearancePath='HOLD';WouldClear='NO';HoldReasons='';Notes='';ExecutionEligible='NO';OktaLiveIds='';OktaProvider='';TerminationDay='';TerminationDateCheck='';DateCheckedOn=$todayText;LastLoginDay='';LiveReadUtc='';AppLinkCount='';OktaGroupCount='';OktaGroupIds='';Queues=''}
+  OktaStatus='';StatusSource='';ClearancePath='HOLD';WouldClear='NO';HoldReasons='';Notes='';ExecutionEligible='NO';OktaLiveIds='';OktaProvider='';TerminationDay='';TerminationDateCheck='';DateCheckedOn=$todayText;LastLoginDay='';SignInDaysAfterTermination='';AdminRoles='';LiveReadUtc='';AppLinkCount='';OktaGroupCount='';OktaGroupIds='';Queues=''}
  $hold=New-Object 'System.Collections.Generic.List[string]';$notes=New-Object 'System.Collections.Generic.List[string]';$q=New-Object 'System.Collections.Generic.List[string]'
  $dc=Get-DateCheck (Get-Text $src $TerminationDateColumn) $today;$termDay=$dc.Day;$o.TerminationDateCheck=$dc.Check
  if($null -ne $termDay){$o.TerminationDay=$termDay.ToString('yyyy-MM-dd')}
@@ -454,7 +466,7 @@ for($i=0;$i -lt $term.Count;$i++){
     elseif($L.ReadError){$o.IdentityStatus=$L.ReadError;$hold.Add($L.ReadError);$q.Add('read-errors');$haveUser=$false}
     elseif($L.LiveStatus -eq 'NOT_FOUND'){$o.IdentityStatus='NOT_FOUND_LIVE';$hold.Add('OKTA_NOT_FOUND_LIVE');$q.Add('okta-missing');$haveUser=$false}
     else{
-     $o.StatusSource='LIVE';$o.OktaStatus=$L.LiveStatus;$o.OktaProvider=($L.ProviderType+':'+$L.ProviderName);$lastLogin=$L.LastLogin;$o.AppLinkCount=$L.AppLinkCount;$o.OktaGroupCount=$L.OktaGroupCount;$o.OktaGroupIds=$L.OktaGroupIds
+     $o.StatusSource='LIVE';$o.OktaStatus=$L.LiveStatus;$o.OktaProvider=($L.ProviderType+':'+$L.ProviderName);$lastLogin=$L.LastLogin;$o.AdminRoles=[string]$(Get-Prop $L 'AdminRoles');$o.AppLinkCount=$L.AppLinkCount;$o.OktaGroupCount=$L.OktaGroupCount;$o.OktaGroupIds=$L.OktaGroupIds
      if($L.LiveId -cne $c.Id){$o.IdentityStatus='MISMATCH';$hold.Add('OKTA_ID_DRIFT');$q.Add('okta-identity-drift')}
      elseif(-not $L.LiveEmployeeNumber){$o.IdentityStatus='NO_EMPLOYEE_NUMBER';$hold.Add('OKTA_NO_EMPLOYEE_NUMBER');$q.Add('okta-identity-drift')}
      elseif($L.LiveEmployeeNumber -cne $e){$o.IdentityStatus='MISMATCH';$hold.Add('OKTA_EMPLOYEE_NUMBER_CHANGED');$q.Add('okta-identity-drift')}
@@ -469,12 +481,14 @@ for($i=0;$i -lt $term.Count;$i++){
  }
  if($haveUser){
   $ld=ConvertTo-UtcDay $lastLogin
-  if($null -eq $ld){$notes.Add('NO_TIMESTAMP')}else{$o.LastLoginDay=$ld.ToString('yyyy-MM-dd');if($null -ne $termDay -and $termDay -le $today -and $ld -gt $termDay){$notes.Add('SIGNED_IN_AFTER_TERMINATION')}}
+  if($null -eq $ld){$notes.Add('NO_TIMESTAMP')}else{$o.LastLoginDay=$ld.ToString('yyyy-MM-dd');if($null -ne $termDay -and $termDay -le $today -and $ld -gt $termDay){$notes.Add('SIGNED_IN_AFTER_TERMINATION');$gd=($ld-$termDay).Days;$o.SignInDaysAfterTermination=[string]$gd}}
  }
  if($dc.Check -eq 'PASSED' -and $o.ClearancePath -ne 'ALREADY_ADDRESSED' -and $hold.Count -eq 0 -and $o.ADState -eq 'DISABLED' -and $o.IdentityStatus -eq 'MATCH' -and $o.StatusSource -eq 'LIVE'){
   $o.ClearancePath='AD_DISABLED';$o.WouldClear='YES'
   if($o.OktaStatus -eq 'SUSPENDED'){$notes.Add('SUSPENDED_REVIEW')}
-  if($null -eq $admin){$notes.Add('ADMIN_NOT_CHECKED')}elseif($admin.ContainsKey($o.OktaUserId)){$notes.Add('ADMIN')}
+  if($null -ne $admin){if($admin.ContainsKey($o.OktaUserId)){$notes.Add('ADMIN')}}
+  if($o.AdminRoles -and $o.AdminRoles -ne 'NONE' -and $o.AdminRoles -notlike 'CHECK_FAILED_*'){$notes.Add('ADMIN_ROLE')}
+  elseif($null -eq $admin -and $o.AdminRoles -ne 'NONE'){$notes.Add('ADMIN_NOT_CHECKED')}
  }
  if($dc.Check -eq 'NOT_YET_PASSED'){$o.ClearancePath='EXCLUDED_FUTURE_TERMINATION';$o.WouldClear='NO';$hold.Clear();$hold.Add('TERMINATION_NOT_YET_PASSED');$q.Clear()}
  $o.HoldReasons=($hold -join ';');$o.Notes=($notes -join ';');$o.Queues=(@($q|Select-Object -Unique) -join ';')
@@ -484,7 +498,7 @@ for($i=0;$i -lt $term.Count;$i++){
 # ================= Outputs =================
 $all|Export-Csv -LiteralPath (Join-Path $run 'all-rows.csv') -NoTypeInformation -Encoding UTF8
 $manifest=@($all|Where-Object{$_.WouldClear -eq 'YES'})
-$manifest|Select-Object SourceRowKey,EmployeeId,OktaUserId,OktaStatus,ADState,ADObjectId,ADDomain,ADVerifiedUtc,LiveReadUtc,LastLoginDay,TerminationDay,TerminationDateCheck,DateCheckedOn,AppLinkCount,OktaGroupCount,OktaGroupIds,ClearancePath,WouldClear,Notes,ExecutionEligible|Export-Csv -LiteralPath (Join-Path $run 'clearance-manifest.csv') -NoTypeInformation -Encoding UTF8
+$manifest|Select-Object SourceRowKey,EmployeeId,OktaUserId,OktaStatus,ADState,ADObjectId,ADDomain,ADVerifiedUtc,LiveReadUtc,LastLoginDay,SignInDaysAfterTermination,AdminRoles,TerminationDay,TerminationDateCheck,DateCheckedOn,AppLinkCount,OktaGroupCount,OktaGroupIds,ClearancePath,WouldClear,Notes,ExecutionEligible|Export-Csv -LiteralPath (Join-Path $run 'clearance-manifest.csv') -NoTypeInformation -Encoding UTF8
 @($all|Where-Object{$_.ClearancePath -eq 'ALREADY_ADDRESSED'})|Export-Csv -LiteralPath (Join-Path $run 'already-deprovisioned.csv') -NoTypeInformation -Encoding UTF8
 @($all|Where-Object{$_.ClearancePath -eq 'EXCLUDED_FUTURE_TERMINATION'})|Export-Csv -LiteralPath (Join-Path $run 'excluded-future-termination.csv') -NoTypeInformation -Encoding UTF8
 Get-ChildItem -LiteralPath (Join-Path $run 'exceptions') -Filter '*.csv'|Remove-Item -Force
@@ -502,6 +516,10 @@ $idCounts=Get-Counts @($all|ForEach-Object{$_.IdentityStatus})
 $pathCounts=Get-Counts @($all|ForEach-Object{$_.ClearancePath})
 $dateCounts=Get-Counts @($all|ForEach-Object{$_.TerminationDateCheck})
 $overlap=Get-Counts @($all|ForEach-Object{$qs=@($_.Queues -split ';'|Where-Object{$_}|Sort-Object);for($a=0;$a -lt $qs.Count;$a++){for($b=$a+1;$b -lt $qs.Count;$b++){$qs[$a]+' + '+$qs[$b]}}})
+$gapCounts=[ordered]@{'1-3 days'=0;'4-30 days'=0;'31+ days'=0}
+foreach($m3 in $manifest){if($m3.SignInDaysAfterTermination){$dd=[int]$m3.SignInDaysAfterTermination;if($dd -le 3){$gapCounts['1-3 days']++}elseif($dd -le 30){$gapCounts['4-30 days']++}else{$gapCounts['31+ days']++}}}
+$adminCounts=Get-Counts @($manifest|ForEach-Object{if(-not $_.AdminRoles){'NOT_READ'}elseif($_.AdminRoles -eq 'NONE'){'NONE'}elseif($_.AdminRoles -like 'CHECK_FAILED_*'){$_.AdminRoles}else{'HAS_ADMIN_ROLE'}})
+$noEmpStatusCounts=Get-Counts @($noEmpStatus.ToArray());$noEmpSourceCounts=Get-Counts @($noEmpSource.ToArray())
 $provCounts=Get-Counts @($all|Where-Object{$_.ClearancePath -eq 'HOLD' -and $_.OktaProvider}|ForEach-Object{($_.OktaProvider -split ';')})
 $repeatedRows=0;foreach($k in $srcCount.Keys){if($srcCount[$k] -gt 1){$repeatedRows+=$srcCount[$k]}}
 $summary=[ordered]@{
@@ -511,7 +529,7 @@ $summary=[ordered]@{
  AdEvidence=[ordered]@{Rows=$adMap.Count;SourceIdsMissingFromAdFile=$srcNotInAd;AdRowsNotInSource=$adNotInSource;LookupIncomplete=@($adMap.Values|Where-Object{$_.State -eq 'AD_LOOKUP_INCOMPLETE'}).Count;ObservedEmployeeIdColumn=$hasAdObserved;StatesPerSourceRow=$adCounts}
  OktaIndex=[ordered]@{Users=$byId.Count;Deprovisioned=$deprovCount;WithoutEmployeeNumber=$noEmp;EmployeeNumbersSharedByMoreThanOneUser=$sharedEmp;InvalidIdsExcluded=$badIds;StartedUtc=$ix.StartedUtc;FinishedUtc=$ix.FinishedUtc}
  IdentityStatus=$idCounts;ClearancePath=$pathCounts;WouldClear=$manifest.Count;ExecutionEligible=0
- HoldReasons=$holdCounts;NotesOnClearedRows=$noteCounts;ExceptionQueues=$queueCounts;QueueOverlaps=$overlap;HeldRowsByOktaProvider=$provCounts
+ HoldReasons=$holdCounts;NotesOnClearedRows=$noteCounts;ExceptionQueues=$queueCounts;QueueOverlaps=$overlap;SignInAfterTerminationOnCleared=$gapCounts;AdminRolesOnCleared=$adminCounts;OktaUsersWithoutEmployeeNumberByStatus=$noEmpStatusCounts;OktaUsersWithoutEmployeeNumberBySource=$noEmpSourceCounts;HeldRowsByOktaProvider=$provCounts
  Rules=[ordered]@{AllowedStatuses=($okStatuses -join ',');EmployeeIdNormalisation='trim whitespace; exact, case-sensitive; leading zeros significant';AdminCheck=$(if($null -eq $admin){'NOT_SUPPLIED (ADMIN_NOT_CHECKED on cleared rows)'}else{'notes from supplied admin list'});CaptureAccess=[bool]$CaptureAccess}
  Requests=$script:requests;PhaseTimes=$phaseTimes
 }
@@ -524,7 +542,7 @@ $lines.Add(("Termination dates checked against {0} ({1}); only dates before it a
 $lines.Add(("Source rows {0} | unique employee IDs {1} | blank {2} | rows with a repeated ID {3}" -f $term.Count,$srcCount.Count,$srcBlank,$repeatedRows))
 $lines.Add(("AD evidence rows {0} | source IDs missing from AD file {1} | AD rows not in source {2}" -f $adMap.Count,$srcNotInAd,$adNotInSource))
 $lines.Add(("Okta index users {0} | deprovisioned {1} | no employeeNumber {2} | employeeNumbers shared by >1 user {3}" -f $byId.Count,$deprovCount,$noEmp,$sharedEmp))
-foreach($pair in @(@('Termination date check',$dateCounts),@('AD state (per source row)',$adCounts),@('Identity',$idCounts),@('Clearance path',$pathCounts),@('Hold reasons',$holdCounts),@('Notes on cleared rows',$noteCounts),@('Exception queues',$queueCounts),@('Rows in two queues at once',$overlap),@('Held rows by Okta account source',$provCounts))){
+foreach($pair in @(@('Termination date check',$dateCounts),@('AD state (per source row)',$adCounts),@('Identity',$idCounts),@('Clearance path',$pathCounts),@('Hold reasons',$holdCounts),@('Notes on cleared rows',$noteCounts),@('Exception queues',$queueCounts),@('Rows in two queues at once',$overlap),@('Held rows by Okta account source',$provCounts),@('Cleared rows: sign-in after termination',$gapCounts),@('Cleared rows: Okta admin roles',$adminCounts),@('Okta users without employeeNumber, by status',$noEmpStatusCounts),@('Okta users without employeeNumber, by source',$noEmpSourceCounts))){
  $lines.Add($pair[0]+':');foreach($k in $pair[1].Keys){$lines.Add(('  {0} {1}' -f $k,$pair[1][$k]))}
 }
 $final=@($all|Where-Object{$_.ClearancePath -ne 'HOLD'}).Count

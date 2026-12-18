@@ -60,7 +60,13 @@ Before reading anything else, run `Test-LeaverRun.ps1` on the run folder. It rea
 | `READ_ERROR_HTTP_*`, `LIVE_READ_PENDING`, `LIVE_READ_STALE` | The live read failed, didn't happen, or is from an earlier day. | Resume the run on the same day. |
 | `STATUS_NOT_ALLOWED_*` | The Okta status is outside the approved list. | A policy decision. |
 
-Notes are information only, never holds. `SIGNED_IN_AFTER_TERMINATION` deserves attention: someone used the account after the termination date. The others are `SUSPENDED_REVIEW`, `NO_TIMESTAMP`, `ADMIN`, `ADMIN_NOT_CHECKED`, `ALREADY_DEPROVISIONED` and `ALL_MATCHES_DEPROVISIONED`.
+Notes are information only, never holds. The others are `SUSPENDED_REVIEW`, `NO_TIMESTAMP`, `ADMIN`, `ALREADY_DEPROVISIONED` and `ALL_MATCHES_DEPROVISIONED`. Three deserve attention:
+
+- `SIGNED_IN_AFTER_TERMINATION`: someone used the account after the termination date. The column `SignInDaysAfterTermination` gives the gap in days, and the summary buckets the cleared rows into **1–3 days** (normal offboarding lag), **4–30 days** (slow offboarding; worth a look) and **31+ days** (likely a wrong termination date, a rehire or shared use: investigate before acting).
+- `ADMIN_ROLE`: the account holds an Okta admin role (column `AdminRoles`; group-assigned roles included). The approver decides whether to exclude these from execution or handle them separately.
+- `ADMIN_NOT_CHECKED`: the role read failed (`AdminRoles` = `CHECK_FAILED_HTTP_x`, usually a token without permission to read roles). Treat these as unknown, not as non-admin.
+
+The summary also breaks down **Okta users with no employeeNumber** by status and by account source. If most of them are deprovisioned, or are Okta-only or service accounts, the residual risk for `NO_OKTA_ACCOUNT` is small. If many are live and AD-sourced, it is not.
 
 ## What a good review reports
 
@@ -69,7 +75,8 @@ Notes are information only, never holds. `SIGNED_IN_AFTER_TERMINATION` deserves 
 3. The largest hold reasons and the queue that owns each, from "Hold reasons" and "Exception queues".
 4. The overlaps ("Rows in two queues at once"). One fix can close several rows.
 5. Red flags:
-   - any `SIGNED_IN_AFTER_TERMINATION` among cleared rows;
+   - cleared rows with sign-ins **31+ days** after termination;
+   - cleared rows with `ADMIN_ROLE`, or `ADMIN_NOT_CHECKED` on many rows (the token can't read roles);
    - a high count of Okta users with no employee number, which weakens `NO_OKTA_ACCOUNT`;
    - read errors that did not clear on resume.
 6. The smallest set of evidence requests that would move the most rows to a final state.
