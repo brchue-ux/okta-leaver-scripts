@@ -1,4 +1,12 @@
-# Invoke-OktaLeaverReconcile v1.5.2 | Windows PowerShell 5.1 | READ-ONLY: GET requests only | ExecutionEligible is always NO
+# Invoke-OktaLeaverReconcile-v1.5.3.ps1: Main reconciliation script (read-only copy for review)
+
+This is a text copy for reading and review only. **Do not run it, and do not rebuild a script from it.**
+Run only the real `Invoke-OktaLeaverReconcile-v1.5.3.ps1`, installed with the update command. Its fingerprint must be:
+
+`583D034FAD061B5831935BBFDEAB8E6D85A5ED2A5C4A69834AB54CF4626DC260`
+
+````powershell
+# Invoke-OktaLeaverReconcile v1.5.3 | Windows PowerShell 5.1 | READ-ONLY: GET requests only | ExecutionEligible is always NO
 #
 # Full-population reconciliation of the termination report against AD evidence and Okta.
 # Nothing is written to Okta. The output is a report and a technical clearance manifest, not a command queue.
@@ -64,7 +72,7 @@
 #  SOURCE_ID_REPEATED_IDENTICAL (rows identical in every column) and SOURCE_ID_REPEATED_CONFLICTING.
 #  Exception files carry blank Resolution, ResolvedBy, ResolvedOn, EvidenceRef columns for the investigators.
 #  ADMIN ROLES: every clearance candidate's Okta admin roles are read (GET /users/{id}/roles, includes group-assigned
-#   roles) unless -SkipAdminRoleCheck. Column AdminRoles = role types, NONE, or CHECK_FAILED_HTTP_x (non-fatal).
+#   roles) unless -SkipAdminRoleCheck or -AdminEvidenceCsv is given (the export replaces the per-user read). Column AdminRoles = role types, NONE, or CHECK_FAILED_HTTP_x (non-fatal).
 #   Cleared rows get the note ADMIN_ROLE when any role exists, ADMIN_NOT_CHECKED when the read failed.
 #  SignInDaysAfterTermination: days between the termination date and the last sign-in, when the sign-in is later.
 #   The summary buckets cleared rows into 1-3, 4-30 and 31+ days (31+ suggests a wrong date, a rehire or shared use).
@@ -104,7 +112,7 @@ param(
  [ValidateRange(1,10000000)][int]$EstimatedUsers=125000
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version 2
-$Version='1.5.2'
+$Version='1.5.3'
 $IdPattern='^00u[A-Za-z0-9]{17}$'
 if(-not $OutputRoot){$OutputRoot=Join-Path $env:USERPROFILE 'OktaLeaverReconcile'}
 
@@ -349,6 +357,7 @@ if(-not(Test-Path -LiteralPath $idxCsv)){throw 'STOP: Okta index is empty'}
 
 # ================= Phase 3b: join (offline) =================
 Step 'Okta index complete; loading it into memory (can take a minute or two)'
+Step $(if($AdminEvidenceCsv){'Admin roles: taken from the supplied admin export (no per-user role reads)'}elseif($SkipAdminRoleCheck){'Admin roles: per-user check skipped (cleared rows will note ADMIN_NOT_CHECKED)'}else{'Admin roles: read per cleared candidate'})
 $byId=New-Map;$badIds=0
 Import-Csv -LiteralPath $idxCsv|ForEach-Object{if($_.Id -cnotmatch $IdPattern){$badIds++;return};$byId[$_.Id]=$_}
 if($badIds -gt 0){Write-Warning "$badIds index rows had an ID that is not a full 20-character Okta user ID; excluded from matching"}
@@ -375,7 +384,7 @@ foreach($e in $srcCount.Keys){
  foreach($c in $byEmp[$e].ToArray()){
   if($live.ContainsKey($c.Id) -and -not $live[$c.Id].ReadError -and (ConvertTo-BusinessDay $live[$c.Id].ReadUtc) -ge $readDay){continue}
   $cand=($one -and $adOff -and $c.Status -ne 'DEPROVISIONED')
-  $targets.Add([pscustomobject]@{Id=$c.Id;Capture=$cand;Roles=($cand -and -not $SkipAdminRoleCheck)})
+  $targets.Add([pscustomobject]@{Id=$c.Id;Capture=$cand;Roles=($cand -and -not $SkipAdminRoleCheck -and -not $AdminEvidenceCsv)})
  }
 }
 Step ("Live reads needed this session: {0:N0} (skipped, termination date not yet passed: {1:N0})" -f $targets.Count,$notYet)
@@ -568,3 +577,4 @@ $lines|Set-Content -LiteralPath (Join-Path $run 'aggregate-summary.txt') -Encodi
 $lines|ForEach-Object{Write-Host $_}
 Write-Host "Read-only reconciliation complete: $run. Nothing was changed in Okta."
 }finally{$runLock.Dispose()}
+````

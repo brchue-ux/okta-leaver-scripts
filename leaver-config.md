@@ -1,9 +1,9 @@
-# leaver-config.psd1: Config template (read-only copy for review)
+# leaver-config.psd1: Configuration template (read-only copy for review)
 
 This is a text copy for reading and review only. **Do not run it, and do not rebuild a script from it.**
 Run only the real `leaver-config.psd1`, installed with the update command. Its fingerprint must be:
 
-`5D4F4E3B711E5615011C5E5403EF1BE28AED90EDB81717DD4F9C6EC29CC84DCC`
+`5B021E9B4B7E208C85F64251E2C5AEE9717EBBF04152DE295A761151D49C2E14`
 
 ````powershell
 # Okta leaver reconciliation - your work values. Fill in once; keep this file on the work machine.
@@ -34,6 +34,9 @@ Run only the real `leaver-config.psd1`, installed with the update command. Its f
 
     # Read app and group access for cleared accounts (recommended: needed for a rollback record)
     CaptureAccess         = $true
+
+    # Skip the per-user admin-role read (use when the token gets 403 on roles). Skipped automatically when AdminEvidenceCsv is set.
+    SkipAdminRoleCheck    = $false
 
     # Run folder parent; '' = %USERPROFILE%\OktaLeaverReconcile
     OutputRoot            = ''

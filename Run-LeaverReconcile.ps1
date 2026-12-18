@@ -14,7 +14,7 @@ param(
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version 2
 if(-not $ConfigPath){$ConfigPath=Join-Path $PSScriptRoot 'leaver-config.psd1'}
-if(-not $ScriptPath){$ScriptPath=Join-Path $PSScriptRoot 'Invoke-OktaLeaverReconcile-v1.5.2.ps1'}
+if(-not $ScriptPath){$ScriptPath=Join-Path $PSScriptRoot 'Invoke-OktaLeaverReconcile-v1.5.3.ps1'}
 function Stop-Pre([string]$Msg){Write-Host "PREFLIGHT STOP: $Msg" -ForegroundColor Red;exit 1}
 
 if(-not(Test-Path -LiteralPath $ConfigPath -PathType Leaf)){Stop-Pre "config file not found: $ConfigPath"}
@@ -81,6 +81,8 @@ foreach($f in $formats){if($f -match 'd' -and $f -match 'M' -and $f -match '/' -
 Write-Host ("Allowed statuses    {0}" -f $cfg.AllowedStatuses)
 $capture=Get-Cfg 'CaptureAccess' $true;$capture=[bool]$capture
 Write-Host ("Capture access      {0}" -f $capture)
+$skipAdmin=Get-Cfg 'SkipAdminRoleCheck' $false;$skipAdmin=[bool]$skipAdmin
+Write-Host ("Admin role check    {0}" -f $(if($adminCsv){'from admin export file (no per-user reads)'}elseif($skipAdmin){'skipped'}else{'per-user live read'}))
 if($PreflightOnly){Write-Host 'PREFLIGHT OK (preflight only; nothing started)';return}
 
 # ---- resume an unfinished run?
@@ -111,6 +113,7 @@ $v=Get-Cfg 'EstimatedUsers' 125000;$p.EstimatedUsers=[int]$v
 $v=Get-Cfg 'MaxRequestsPerMinute' 300;$p.MaxRequestsPerMinute=[int]$v
 if($adminCsv){$p.AdminEvidenceCsv=$adminCsv}
 if($capture){$p.CaptureAccess=$true}
+if($skipAdmin){$p.SkipAdminRoleCheck=$true}
 if($resume){$p.ResumeRunFolder=$resume}
 Write-Host 'Starting. Each step prints a timestamped line; the token is asked for after the Okta org check.'
 & $ScriptPath @p

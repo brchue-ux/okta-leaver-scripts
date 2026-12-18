@@ -27,6 +27,9 @@
     # Read app and group access for cleared accounts (recommended: needed for a rollback record)
     CaptureAccess         = $true
 
+    # Skip the per-user admin-role read (use when the token gets 403 on roles). Skipped automatically when AdminEvidenceCsv is set.
+    SkipAdminRoleCheck    = $false
+
     # Run folder parent; '' = %USERPROFILE%\OktaLeaverReconcile
     OutputRoot            = ''
 
