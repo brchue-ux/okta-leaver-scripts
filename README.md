@@ -8,3 +8,4 @@ Read-only Okta leaver reconciliation for Windows PowerShell 5.1. It reconciles a
 - `SHA256SUMS`: the fingerprint of every file at this tag.
 
 Each version is a git tag, for example `v1.4`. Download files from a tag, not from `main`, and check them against `SHA256SUMS`.
+- `*.md`: text copies of each script for review tools that won't accept .ps1 files. For reading only: never run them or rebuild a script from them.

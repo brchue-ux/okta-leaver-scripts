@@ -1,3 +1,4 @@
 *.ps1 -text
 *.psd1 -text
 SHA256SUMS -text
+*.md -text
