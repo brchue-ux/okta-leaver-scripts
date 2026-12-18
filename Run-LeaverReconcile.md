@@ -3,7 +3,7 @@
 This is a text copy for reading and review only. **Do not run it, and do not rebuild a script from it.**
 Run only the real `Run-LeaverReconcile.ps1`, installed with the update command. Its fingerprint must be:
 
-`AB0D467CE1DA08F604040D81F5989138A502C36064820717458B7F2371C4F529`
+`A1A5D4FBBEBEBD8B48CF5EE095C1DDF0CEE4C26F0B891B6A3B58BECADEA2A40B`
 
 ````powershell
 # Run-LeaverReconcile | Windows PowerShell 5.1 | launcher for Invoke-OktaLeaverReconcile (READ-ONLY)
@@ -22,7 +22,7 @@ param(
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version 2
 if(-not $ConfigPath){$ConfigPath=Join-Path $PSScriptRoot 'leaver-config.psd1'}
-if(-not $ScriptPath){$ScriptPath=Join-Path $PSScriptRoot 'Invoke-OktaLeaverReconcile-v1.5.ps1'}
+if(-not $ScriptPath){$ScriptPath=Join-Path $PSScriptRoot 'Invoke-OktaLeaverReconcile-v1.5.1.ps1'}
 function Stop-Pre([string]$Msg){Write-Host "PREFLIGHT STOP: $Msg" -ForegroundColor Red;exit 1}
 
 if(-not(Test-Path -LiteralPath $ConfigPath -PathType Leaf)){Stop-Pre "config file not found: $ConfigPath"}
@@ -97,11 +97,15 @@ $resume=''
 if(Test-Path -LiteralPath $outRoot){
  $last=@(Get-ChildItem -LiteralPath $outRoot -Directory -Filter 'run-*'|Sort-Object Name -Descending)|Select-Object -First 1
  if($null -ne $last -and -not(Test-Path -LiteralPath (Join-Path $last.FullName 'summary.json'))){
-  $a=Read-Host ("Unfinished run found: {0}. Resume it? [Y/n]" -f $last.FullName)
+  Write-Host ''
+  Write-Host ("QUESTION: an unfinished run was found: {0}. Resume it? Type y (or just press Enter) to resume, n for a new run." -f $last.FullName) -ForegroundColor Yellow
+  $a=Read-Host 'Resume [Y/n]'
   if($a -notmatch '^(n|no)$'){$resume=$last.FullName}
  }
 }
-$go=Read-Host $(if($resume){'Resume the read-only run now? [y/N]'}else{'Start a new read-only run now? [y/N]'})
+Write-Host ''
+Write-Host $(if($resume){'QUESTION: resume the read-only run now? Type y and press Enter.'}else{'QUESTION: start a new read-only run now? Type y and press Enter.'}) -ForegroundColor Yellow
+$go=Read-Host 'Start [y/N]'
 if($go -notmatch '^(y|yes)$'){Write-Host 'Not started.';return}
 
 $p=@{
@@ -116,5 +120,6 @@ $v=Get-Cfg 'MaxRequestsPerMinute' 300;$p.MaxRequestsPerMinute=[int]$v
 if($adminCsv){$p.AdminEvidenceCsv=$adminCsv}
 if($capture){$p.CaptureAccess=$true}
 if($resume){$p.ResumeRunFolder=$resume}
+Write-Host 'Starting. Each step prints a timestamped line; the token is asked for after the Okta org check.'
 & $ScriptPath @p
 ````

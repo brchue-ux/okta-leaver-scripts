@@ -1,4 +1,4 @@
-# Invoke-OktaLeaverReconcile v1.5 | Windows PowerShell 5.1 | READ-ONLY: GET requests only | ExecutionEligible is always NO
+# Invoke-OktaLeaverReconcile v1.5.1 | Windows PowerShell 5.1 | READ-ONLY: GET requests only | ExecutionEligible is always NO
 #
 # Full-population reconciliation of the termination report against AD evidence and Okta.
 # Nothing is written to Okta. The output is a report and a technical clearance manifest, not a command queue.
@@ -104,10 +104,11 @@ param(
  [ValidateRange(1,10000000)][int]$EstimatedUsers=125000
 )
 $ErrorActionPreference='Stop';Set-StrictMode -Version 2
-$Version='1.5'
+$Version='1.5.1'
 $IdPattern='^00u[A-Za-z0-9]{17}$'
 if(-not $OutputRoot){$OutputRoot=Join-Path $env:USERPROFILE 'OktaLeaverReconcile'}
 
+function Step([string]$Msg){Write-Host ('[{0}] {1}' -f (Get-Date).ToString('HH:mm:ss'),$Msg)}
 function Get-Prop($Obj,[string]$Name){
  if($null -eq $Obj){return $null}
  if($Obj -is [Collections.IDictionary]){if($Obj.Contains($Name)){return $Obj[$Name]};return $null}
@@ -165,6 +166,8 @@ function Save-Json($Obj,[string]$Path){
 function Add-CsvRows($Rows,[string]$Path){if($null -ne $Rows -and $Rows.Count -gt 0){$Rows|Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8 -Append}}
 
 # ================= Phase 1: validate inputs offline (before any network call) =================
+Step "Okta leaver reconciliation v$Version (read-only) starting"
+Step 'Reading the termination report'
 $term=Read-InputCsv $TerminationCsv 'Termination report'
 $tcols=Get-Columns $term
 if($tcols -notcontains $EmployeeIdColumn){throw "STOP: termination report has no '$EmployeeIdColumn' column (use -EmployeeIdColumn)"}
@@ -181,6 +184,7 @@ foreach($r in $term){
 }
 if($srcCount.Count -lt 1){throw 'STOP: termination report has no employee IDs'}
 
+Step 'Reading the AD evidence file'
 $adRows=Read-InputCsv $AdEvidenceCsv 'AD evidence file'
 $acols=Get-Columns $adRows
 foreach($c in @($AdEmployeeIdColumn,'ADMatchCount','ADStatus','UpstreamDisabled','ServersFailed','EvidenceStatus','VerifiedUtc','VerifiedBy')){if($acols -notcontains $c){throw "STOP: AD evidence file has no '$c' column"}}
@@ -224,12 +228,15 @@ if($okStatuses -contains 'DEPROVISIONED'){throw 'STOP: DEPROVISIONED cannot be a
 $knownStatuses=@('ACTIVE','PASSWORD_EXPIRED','PROVISIONED','STAGED','RECOVERY','LOCKED_OUT','SUSPENDED')
 foreach($st in $okStatuses){if($knownStatuses -notcontains $st){throw "STOP: -AllowedStatuses contains '$st', which is not an Okta user status (valid: $($knownStatuses -join ','))"}}
 
+Step 'Fingerprinting the input files'
 $hashes=[ordered]@{TerminationCsv=(Get-Sha256 $TerminationCsv);AdEvidenceCsv=(Get-Sha256 $AdEvidenceCsv);AdminEvidenceCsv=$(if($AdminEvidenceCsv){Get-Sha256 $AdminEvidenceCsv}else{''})}
 
 # ================= Org pin =================
 $u=[uri]$OktaUrl;if($u.Scheme -ne 'https' -or $u.AbsolutePath -ne '/' -or $u.Query){throw 'STOP: -OktaUrl must be the bare https base URL'}
 [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
-$org=Invoke-RestMethod -Method GET -Uri ($OktaUrl.TrimEnd('/')+'/.well-known/okta-organization') -TimeoutSec 45
+Step "Checking the Okta org at $OktaUrl (waits up to 45 seconds)"
+$org=$null;try{$org=Invoke-RestMethod -Method GET -Uri ($OktaUrl.TrimEnd('/')+'/.well-known/okta-organization') -TimeoutSec 45}catch{throw "STOP: could not reach the Okta org at $OktaUrl ($($_.Exception.Message)). Check the URL and that this PC can reach it."}
+Step 'Okta org confirmed'
 if([string]$(Get-Prop $org 'id') -cne $ExpectedOrgId){throw 'STOP: org pin mismatch'}
 $base=([string]$org._links.organization.href).TrimEnd('/');$origin=([uri]$base).Authority
 
@@ -258,7 +265,9 @@ try{
 New-Item -ItemType Directory -Path (Join-Path $run 'exceptions') -Force|Out-Null
 
 # ================= Token and guarded GET =================
-$secure=Read-Host 'Authorized read-only API token (hidden)' -AsSecureString
+Step "Run folder: $run"
+Write-Host 'Paste the read-only API token and press Enter. Nothing shows while you type or paste.' -ForegroundColor Yellow
+$secure=Read-Host 'Token' -AsSecureString
 $ptr=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
 try{$token=[Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)}finally{[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)}
 if(-not $token){throw 'STOP: empty token'}
@@ -283,7 +292,7 @@ function Get-Read([string]$Url,[switch]$Allow404){
    $remaining=Get-Header $response 'X-Rate-Limit-Remaining';$limit=Get-Header $response 'X-Rate-Limit-Limit';$reset=Get-Header $response 'X-Rate-Limit-Reset'
    $rem=0L;$lim=0L;$rst=0L
    if([long]::TryParse($remaining,[ref]$rem) -and [long]::TryParse($limit,[ref]$lim) -and [long]::TryParse($reset,[ref]$rst) -and $lim -gt 0 -and $rem -le [Math]::Max(2,[Math]::Floor($lim/10))){
-    $s=[Math]::Max(1,[Math]::Min(120,$rst-[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+1));Write-Verbose "Rate limit low ($rem/$lim); pausing ${s}s";Start-Sleep -Seconds $s
+    $s=[Math]::Max(1,[Math]::Min(120,$rst-[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+1));Step "Okta rate limit nearly used ($rem of $lim left); pausing ${s}s, then continuing";Start-Sleep -Seconds $s
    }
    return [pscustomobject]@{Status=[int]$response.StatusCode;Data=$data;Link=(Get-Header $response 'Link')}
   }catch{
@@ -330,13 +339,14 @@ while($ix.Stage -ne 'DONE'){
  $sessionRows=[long]$ix.Rows-$rowsAtStart;$el=$clock.Elapsed.TotalSeconds
  $eta=$(if($sessionRows -gt 0){([Math]::Max(0,$EstimatedUsers-[long]$ix.Rows))*$el/$sessionRows}else{-1})
  Write-Progress -Activity 'Okta index (read-only)' -Status ("{0:N0} users, page {1}, {2} | elapsed {3} | ETA ~{4}" -f [long]$ix.Rows,$ix.Pages,$ix.Stage,(Format-Span $el),(Format-Span $eta)) -PercentComplete ([Math]::Min(99,100*[long]$ix.Rows/$EstimatedUsers))
- if(([long]$ix.Pages % 50) -eq 0){Write-Host ("  index: {0:N0} users, {1} pages, elapsed {2}" -f [long]$ix.Rows,$ix.Pages,(Format-Span $el))}
+ if(([long]$ix.Pages % 25) -eq 0){Step ("Okta index: {0:N0} of ~{1:N0} users, elapsed {2}, ETA ~{3}" -f [long]$ix.Rows,$EstimatedUsers,(Format-Span $el),(Format-Span $eta))}
 }
 Write-Progress -Activity 'Okta index (read-only)' -Completed
 $phaseTimes.Index=Format-Span $clock.Elapsed.TotalSeconds
 if(-not(Test-Path -LiteralPath $idxCsv)){throw 'STOP: Okta index is empty'}
 
 # ================= Phase 3b: join (offline) =================
+Step 'Okta index complete; loading it into memory (can take a minute or two)'
 $byId=New-Map;$badIds=0
 Import-Csv -LiteralPath $idxCsv|ForEach-Object{if($_.Id -cnotmatch $IdPattern){$badIds++;return};$byId[$_.Id]=$_}
 if($badIds -gt 0){Write-Warning "$badIds index rows had an ID that is not a full 20-character Okta user ID; excluded from matching"}
@@ -366,7 +376,7 @@ foreach($e in $srcCount.Keys){
   $targets.Add([pscustomobject]@{Id=$c.Id;Capture=$cand;Roles=($cand -and -not $SkipAdminRoleCheck)})
  }
 }
-Write-Host ("Live reads needed this session: {0:N0} (skipped, termination date not yet passed: {1:N0})" -f $targets.Count,$notYet)
+Step ("Live reads needed this session: {0:N0} (skipped, termination date not yet passed: {1:N0})" -f $targets.Count,$notYet)
 $clock=[Diagnostics.Stopwatch]::StartNew();$streak=0
 for($i=0;$i -lt $targets.Count;$i++){
  $id=$targets[$i].Id
@@ -400,12 +410,14 @@ for($i=0;$i -lt $targets.Count;$i++){
  $obj=[pscustomobject]$res;Add-CsvRows @($obj) $liveCsv;$live[$id]=$obj
  if($streak -ge 10){throw "STOP: 10 read errors in a row. Progress is saved; re-run later with -ResumeRunFolder `"$run`""}
  $done=$i+1;$el=$clock.Elapsed.TotalSeconds
+ if(($done % 100) -eq 0 -or $done -eq $targets.Count){Step ("Live reads: {0:N0} of {1:N0}, elapsed {2}, ETA ~{3}" -f $done,$targets.Count,(Format-Span $el),(Format-Span ($el/$done*($targets.Count-$done))))}
  if(($done % 10) -eq 0 -or $done -eq $targets.Count){Write-Progress -Activity 'Live read of matched Okta users (read-only)' -Status ("{0:N0}/{1:N0} | elapsed {2} | ETA ~{3}" -f $done,$targets.Count,(Format-Span $el),(Format-Span ($el/$done*($targets.Count-$done)))) -PercentComplete (100*$done/$targets.Count)}
 }
 Write-Progress -Activity 'Live read of matched Okta users (read-only)' -Completed
 $phaseTimes.LiveReads=Format-Span $clock.Elapsed.TotalSeconds
 
 # ================= Phase 4: classify (offline; never executes) =================
+Step 'Classifying the termination rows'
 $queueDefs=[ordered]@{
  'ad-enabled'=@('AD / HR owners','AD account is enabled. Confirm the termination is current, check for reactivation or a stale source record. Do not mark disabled from the report alone.')
  'ad-ambiguous'=@('AD owners','More than one AD account matched. Compare every candidate (DN, GUID, domain, employeeID, state, history) using independent identifiers. Never pick the first; adjudicate manually if unresolved.')
@@ -496,6 +508,7 @@ for($i=0;$i -lt $term.Count;$i++){
 }
 
 # ================= Outputs =================
+Step 'Writing the output files'
 $all|Export-Csv -LiteralPath (Join-Path $run 'all-rows.csv') -NoTypeInformation -Encoding UTF8
 $manifest=@($all|Where-Object{$_.WouldClear -eq 'YES'})
 $manifest|Select-Object SourceRowKey,EmployeeId,OktaUserId,OktaStatus,ADState,ADObjectId,ADDomain,ADVerifiedUtc,LiveReadUtc,LastLoginDay,SignInDaysAfterTermination,AdminRoles,TerminationDay,TerminationDateCheck,DateCheckedOn,AppLinkCount,OktaGroupCount,OktaGroupIds,ClearancePath,WouldClear,Notes,ExecutionEligible|Export-Csv -LiteralPath (Join-Path $run 'clearance-manifest.csv') -NoTypeInformation -Encoding UTF8
